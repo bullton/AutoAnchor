@@ -1,16 +1,18 @@
 import React from "react";
 import { AbsoluteFill, Easing, interpolate, useCurrentFrame } from "remotion";
 import { useStyle } from "../components/StyleContext";
+import type { SceneTransition } from "../types";
 import { motionIntensity, motionSpeed, useSceneMotion } from "./sceneMotion";
-import { TITLE_H } from "./tokens";
+import { TITLE_H, WIDTH } from "./tokens";
 
 const FADE = 10;
 
 export const SceneShell: React.FC<{
   duration: number;
   fadeOut?: boolean;
+  transition?: SceneTransition;
   children: React.ReactNode;
-}> = ({ duration, fadeOut = true, children }) => {
+}> = ({ duration, fadeOut = true, transition = "fade", children }) => {
   const frame = useCurrentFrame();
   const { palette } = useStyle();
   const motion = useSceneMotion();
@@ -66,6 +68,47 @@ export const SceneShell: React.FC<{
         enterStyle = {
           opacity: 1,
           clipPath: `inset(0 0 ${(1 - inO) * 100}% 0)`,
+        };
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (transition && transition !== "fade" && fadeOut) {
+    switch (transition) {
+      case "cut":
+        enterStyle = { opacity: 1 };
+        break;
+      case "push":
+        enterStyle = {
+          opacity: 1,
+          transform: `translateX(${(1 - inO) * WIDTH}px)`,
+        };
+        break;
+      case "blur":
+        enterStyle = {
+          opacity: Math.min(inO * 1.3, 1),
+          filter: `blur(${(1 - inO) * 26 * I}px)`,
+          transform: `scale(${1 + (1 - inO) * 0.04})`,
+        };
+        break;
+      case "wipe":
+        enterStyle = {
+          opacity: 1,
+          clipPath: `inset(0 ${(1 - inO) * 100}% 0 0)`,
+        };
+        break;
+      case "scale":
+        enterStyle = {
+          opacity: Math.min(inO * 1.25, 1),
+          transform: `scale(${1.16 - inO * 0.16})`,
+        };
+        break;
+      case "flash":
+        enterStyle = {
+          opacity: Math.min(inO * 1.5, 1),
+          transform: `scale(${1.04 - inO * 0.04})`,
         };
         break;
       default:
@@ -146,6 +189,35 @@ export const SceneShell: React.FC<{
             opacity: 0.9,
           }}
         />
+      ) : null}
+      {transition === "flash" && fadeOut ? (
+        <AbsoluteFill
+          style={{
+            zIndex: 45,
+            pointerEvents: "none",
+            background: palette.ink,
+            opacity: interpolate(frame, [0, 6, 20], [0.5, 0.16, 0], {
+              extrapolateLeft: "clamp",
+              extrapolateRight: "clamp",
+            }),
+          }}
+        />
+      ) : null}
+      {(transition === "wipe" || transition === "push") && fadeOut ? (
+        <AbsoluteFill style={{ zIndex: 45, pointerEvents: "none", overflow: "hidden" }}>
+          <div
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: transition === "push" ? (1 - inO) * WIDTH : inO * WIDTH,
+              width: 8,
+              background: palette.accent,
+              boxShadow: `0 0 34px ${palette.accent}AA`,
+              opacity: Math.max(0, 1 - inO * 1.6),
+            }}
+          />
+        </AbsoluteFill>
       ) : null}
     </AbsoluteFill>
   );

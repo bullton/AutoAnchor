@@ -28,6 +28,22 @@ export type SceneLayout =
   | "abstract"
   | "closing";
 
+export type SceneRole =
+  | "hook"
+  | "claim"
+  | "data"
+  | "compare"
+  | "list"
+  | "quote"
+  | "process"
+  | "place"
+  | "reveal"
+  | "closing";
+
+export type SceneTransition = "cut" | "fade" | "push" | "blur" | "wipe" | "scale" | "flash";
+
+export type SceneFocal = "title" | "number" | "quote" | "keyword" | "photo";
+
 export interface SceneCue {
   id: string;
   text: string;
@@ -53,6 +69,11 @@ export interface SceneData {
   barTitle?: string;
   tag?: string;
   layout: SceneLayout;
+  role?: SceneRole;
+  variant?: string;
+  focal?: SceneFocal;
+  transition?: SceneTransition;
+  pace?: string;
   title: string;
   bullets: string[];
   number?: string;

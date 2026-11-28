@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRIVATE_FILE, privateAi } from "./private.mjs";
 import { applyPromptRules } from "./prompts.mjs";
+import { ROLES, TRANSITIONS, normalizePlan } from "./plan.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -63,87 +64,44 @@ export function resolveApiKey(cfg) {
   return "";
 }
 
-export const PLAN_SYSTEM = `你是竖屏口播短视频的分镜导演。把整篇文案切成 5-8 幕（信息块），并为每一幕选择版式、写标题与要点、指定配图意图。
+const ROLE_TABLE = Object.entries(ROLES)
+  .map(([id, def]) => `- ${id}（${def.label}）：${def.intent}；变体 ${def.variants.join(" / ")}`)
+  .join("\n");
+
+export const PLAN_SYSTEM = `你是竖屏口播短视频的导演。先判断每一幕在片子里承担什么角色（role），再为该角色选一个构图变体（variant），最后写标题、要点和配图意图。
 硬性要求：
 1) 必须覆盖全部句子，按原文顺序，不重不漏；每幕 1-4 句。
-2) layout 只能从给定枚举里选。
-3) 第一幕用 hero，最后一幕用 closing。
+2) 第一幕 role=hook，最后一幕 role=closing。
+3) variant 必须属于当前 role，不能跨角色使用；相邻两幕 variant 不同；全片至少出现 3 种角色。
 4) title 是这一幕的看点短句，12-20 个汉字，不要复述整句，不要书名号。
 5) bullets 是该幕 2-3 个短要点，每条 6-22 个汉字，不要以"这/那/不管/如果"开头。
 6) barTitle 是 2-5 个汉字的小标签（如 开场/政策沿革/跨境税务）。
-7) photoKey 用小写英文连字符，同主题复用同一 key（如 hong-kong-skyline、probate-documents、hk-banknotes）。
-8) photoQuery 是英文图库检索词，8 个词以内，写具体主体+场景；如果这一幕有明确指名的人物/公司/产品/事件，必须直接用其真实姓名或名称（如 Jensen Huang speaking on stage、Nvidia headquarters），不要泛化成 Chinese businessman 之类；只有泛指人群时才以 Chinese 开头并优先中国人/华人。
-9) wikiTitle 是最贴近该幕主题的英文维基百科条目名；有指名人物时用其本人条目（如 Jensen Huang、Sundar Pichai），有指名公司/产品时用其官方条目（如 Nvidia、GeForce），泛指主题时才用概念条目（如 Press conference、Handshake、Smartphone），拿不准就留空字符串。
-10) 版式节奏要有变化，相邻两幕避免同一 layout（hero/closing 除外）。
-只输出 JSON，不要解释。`;
+7) focal 指定第一眼落点：title / number / quote / keyword / photo。
+8) emphasis 是台词里需要被强调的词或数字，按出现顺序，最多 6 个；能估出时间就给 at（秒），估不出就省略。
+9) transition 只能从 ${TRANSITIONS.join(" / ")} 里选；pace 只能是 fast / steady / calm。
+10) media.photoKey 用小写英文连字符，同主题复用同一 key（如 hong-kong-skyline、probate-documents、hk-banknotes）。
+11) media.photoQuery 是英文图库检索词，写具体主体+场景；如果这一幕有明确指名的人物/公司/产品/事件，必须直接用其真实姓名或名称（如 Jensen Huang speaking on stage、Nvidia headquarters），不要泛化成 Chinese businessman 之类；只有泛指人群时才以 Chinese 开头并优先中国人/华人。
+12) media.wikiTitle 是最贴近该幕主题的英文维基百科条目名；有指名人物时用其本人条目（如 Jensen Huang、Sundar Pichai），有指名公司/产品时用其官方条目（如 Nvidia、GeForce），泛指主题时才用概念条目（如 Press conference、Handshake、Smartphone），拿不准就留空字符串。
+只输出 JSON，不要解释。
+
+角色表：
+${ROLE_TABLE}`;
 
 export function buildPlanUserPrompt(sentences, extra = "") {
   const list = sentences.map((s, i) => `${i + 1}. ${s}`).join("\n");
   return `文案共 ${sentences.length} 句：
 ${list}
 
-可用版式（layout）：${LAYOUTS.join(" / ")}
-- hero：开场定调，大标题+氛围图
-- band：照片带 + 标题 + 2-3 条要点
-- number：一个关键数字撑场
-- bars：2-4 条横向数据条对比
-- compare：左右/上下对照两组概念
-- list：编号清单，逐条推进
-- abstract：无图，纹理底 + 短句
-- closing：收束+行动建议
+角色（role）与变体（variant）：
+${ROLE_TABLE}
 
-输出 JSON：{"scenes":[{"sentences":[序号...],"layout":"band","barTitle":"跨境税务","title":"...","bullets":["..."],"number":"40","unit":"%","photoKey":"hk-banknotes","photoQuery":"Hong Kong dollar banknotes","wikiTitle":"Hong Kong dollar","mood":"steady"}]}
-number/unit 只在适合大数字版式时填，否则给空字符串。${extra ? `\n补充要求：${extra}` : ""}`;
+输出 JSON：
+{"scenes":[{"sentences":[序号...],"role":"claim","variant":"statement","barTitle":"跨境税务","title":"...","bullets":["..."],"number":"40","unit":"%","focal":"number","transition":"fade","pace":"steady","emphasis":[{"text":"40%","at":0.8}],"media":{"photoKey":"hk-banknotes","photoQuery":"Hong Kong dollar banknotes","wikiTitle":"Hong Kong dollar"}}]}
+number/unit 只在适合数据幕时填，否则给空字符串。${extra ? `\n补充要求：${extra}` : ""}`;
 }
-
-function slug(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-}
-
-const cut = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 export function validatePlan(data, sentenceCount) {
-  const scenes = Array.isArray(data?.scenes) ? data.scenes : Array.isArray(data) ? data : null;
-  if (!scenes || scenes.length < 4 || scenes.length > 9) return null;
-
-  const normalized = [];
-  let expect = 1;
-  for (const item of scenes) {
-    const ids = Array.isArray(item?.sentences) ? item.sentences.map((n) => Number(n)).filter((n) => Number.isInteger(n)) : [];
-    if (!ids.length) return null;
-    for (const n of ids) {
-      if (n !== expect) return null;
-      expect += 1;
-    }
-    const layout = LAYOUTS.includes(item.layout) ? item.layout : "band";
-    const bullets = (Array.isArray(item.bullets) ? item.bullets : [])
-      .map((b) => cut(b, 24))
-      .filter((b) => b.length >= 2)
-      .slice(0, 3);
-    const title = cut(item.title, 26);
-    if (!title) return null;
-    normalized.push({
-      sentences: ids,
-      layout,
-      title,
-      barTitle: cut(item.barTitle, 10) || "专题",
-      bullets,
-      number: cut(item.number, 10),
-      unit: cut(item.unit, 6),
-      photoKey: /^[a-z0-9][a-z0-9-]{1,39}$/.test(String(item.photoKey || "")) ? item.photoKey : slug(item.photoQuery) || "topic",
-      photoQuery: cut(item.photoQuery, 120),
-      wikiTitle: cut(item.wikiTitle, 60),
-      mood: cut(item.mood, 16) || "steady",
-    });
-  }
-  if (expect !== sentenceCount + 1) return null;
-  if (normalized[0].layout !== "hero") normalized[0].layout = "hero";
-  normalized[normalized.length - 1].layout = "closing";
-  return normalized;
+  return normalizePlan(data, sentenceCount);
 }
 
 async function requestPlan(cfg, key, sentences, opts, attempt) {

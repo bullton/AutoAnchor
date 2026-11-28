@@ -3,8 +3,13 @@ import path from "node:path";
 
 const API = "https://commons.wikimedia.org/w/api.php";
 const WIKI = "https://en.wikipedia.org/w/api.php";
+const OPENVERSE = "https://api.openverse.org/v1/images/";
+const BAIDU = "https://image.baidu.com/search/acjson";
 const UA = "OralVideoPipeline/1.0 (local project)";
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const LICENSE_OK = ["cc0", "public domain", "cc by", "cc-by"];
+const OPENVERSE_LICENSE_OK = new Set(["cc0", "pdm", "by", "by-sa"]);
 const STOP = new Set([
   "the","a","an","of","in","on","at","and","or","for","with","from","to","city","view","day","night",
   "building","buildings","people","person","photo","image","stock","modern","skyline",
@@ -78,6 +83,7 @@ const chinaStrong = (title, description = "") =>
   CHINA_CJK.test(`${title} ${description}`) || CHINA_LATIN.test(String(title || ""));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const openverseCache = new Map();
 
 async function fetchJson(url, attempt = 0) {
   const res = await fetch(url, { headers: { "User-Agent": UA } });
@@ -128,8 +134,32 @@ function tokens(text) {
     .filter((t) => t.length > 2 && !STOP.has(t));
 }
 
+const HAS_CJK = /[\u3400-\u9fff]/;
+
+/** 中文按词组/二元组切分，用于判断返回图是否真的和关键词有关 */
+function cjkTerms(text) {
+  const runs = String(text || "").match(/[\u3400-\u9fff]+/g) || [];
+  const terms = new Set();
+  for (const run of runs) {
+    terms.add(run);
+    if (run.length > 2) {
+      for (let i = 0; i < run.length - 1; i += 1) terms.add(run.slice(i, i + 2));
+    }
+  }
+  return [...terms];
+}
+
+function cjkRelevant(query, text) {
+  if (!HAS_CJK.test(query)) return true;
+  const terms = cjkTerms(query);
+  if (!terms.length) return true;
+  const hay = String(text || "");
+  return terms.some((term) => hay.includes(term));
+}
+
 /** 关键词重合度：标题/描述至少有 1 个非通用词命中，避免抓回完全无关的图 */
 function relevant(query, title, description) {
+  if (HAS_CJK.test(query)) return cjkRelevant(query, `${title} ${description}`);
   const want = tokens(query);
   if (!want.length) return true;
   const hay = new Set([...tokens(title), ...tokens(description)]);
@@ -256,7 +286,9 @@ function thumbUrl(fileTitle, width = 1200) {
 }
 
 async function download(url, attempt = 0) {
-  const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "image/*" } });
+  const headers = { "User-Agent": BROWSER_UA, Accept: "image/*" };
+  if (/baidu\.com|bdimg\.com|bcebos\.com/i.test(String(url))) headers.Referer = "https://image.baidu.com/";
+  const res = await fetch(url, { headers });
   if (res.status === 429 || res.status === 503) {
     if (attempt >= 3) throw new Error(`HTTP ${res.status}（图片下载限流）`);
     const wait = Number(res.headers.get("retry-after")) * 1000 || 6000 + attempt * 9000;
@@ -469,37 +501,215 @@ function candidateFromPage(page) {
     title: page.title || "",
     fileTitle: page.title || "",
     thumb: thumbUrl(page.title, 480),
+    downloadUrl: thumbUrl(page.title, 1600),
     width,
     height,
     license,
     author: stripHtml(meta.Artist?.value || "").slice(0, 80),
     source: info.descriptionurl || "",
+    provider: "wikimedia",
+    searchText: `${page.title || ""} ${stripHtml(meta.ImageDescription?.value || "")}`,
   };
 }
 
-/** 搜索可替换的网络配图，返回可直接预览的候选列表；涉及人物时优先中国人物 */
-export async function searchPhotoCandidates(query, limit = 12) {
+function openverseLicense(short, version) {
+  const key = String(short || "").toLowerCase();
+  if (key === "cc0") return "CC0";
+  if (key === "pdm") return "Public Domain";
+  return `CC ${key.toUpperCase()}${version ? ` ${version}` : ""}`;
+}
+
+function openverseCandidate(item) {
+  const width = Number(item?.width) || 0;
+  const height = Number(item?.height) || 0;
+  if (width && height && (width < 800 || height < 450)) return null;
+  if (!OPENVERSE_LICENSE_OK.has(String(item?.license || "").toLowerCase())) return null;
+  const url = String(item?.url || item?.thumbnail || "").trim();
+  if (!url) return null;
+  const title = String(item?.title || item?.id || "").trim();
+  if (!title) return null;
+  return {
+    title,
+    fileTitle: title,
+    thumb: String(item.thumbnail || url),
+    downloadUrl: url,
+    width,
+    height,
+    license: openverseLicense(item.license, item.license_version),
+    author: String(item.creator || "").slice(0, 120),
+    source: item.foreign_landing_url || url,
+    provider: "openverse",
+    searchText: [
+      item.title,
+      item.description,
+      ...(Array.isArray(item.tags) ? item.tags.map((tag) => tag?.name || "") : []),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+async function searchOpenverse(query, limit = 12) {
+  const cacheKey = `${query}|${limit}`;
+  const cached = openverseCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.value;
+  const url = `${OPENVERSE}?${encode({
+    q: query,
+    page_size: String(Math.max(limit, 8)),
+    license_type: "commercial,modification",
+  })}`;
+  const data = await fetchJson(url);
+  const value = (data?.results || []).map(openverseCandidate).filter(Boolean);
+  if (openverseCache.size > 40) openverseCache.clear();
+  openverseCache.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
+function httpsUrl(value) {
+  const text = String(value || "").trim();
+  if (/^http:\/\//i.test(text)) return text.replace(/^http:\/\//i, "https://");
+  return /^https:\/\//i.test(text) ? text : "";
+}
+
+/** 百度图片：中文人名/地名/新闻事件命中率远高于 Openverse 与 Wikimedia */
+function baiduCandidate(item, index) {
+  const thumb = httpsUrl(item?.middleURL || item?.hoverURL || item?.thumbURL);
+  if (!thumb) return null;
+  const original = httpsUrl(item?.replaceUrl?.[0]?.ObjURL || item?.replaceUrl?.[0]?.ObjUrl);
+  const title =
+    stripHtml(item?.fromPageTitleEnc || item?.fromPageTitle || "").replace(/\.{3}$/, "").trim() ||
+    `百度图片 ${index + 1}`;
+  const page = httpsUrl(item?.replaceUrl?.[0]?.FromURL) || httpsUrl(item?.fromURL);
+  const host = String(item?.fromURLHost || "").trim();
+  return {
+    title,
+    fileTitle: title,
+    thumb,
+    remoteThumb: thumb,
+    downloadUrl: original || thumb,
+    width: Number(item?.width) || 0,
+    height: Number(item?.height) || 0,
+    license: "网络图片（版权需确认）",
+    author: host || "Baidu",
+    source: page || thumb,
+    provider: "baidu",
+  };
+}
+
+async function searchBaiduImages(query, limit = 12) {
+  const url = `${BAIDU}?${encode({
+    tn: "resultjson_com",
+    ipn: "rj",
+    ct: "201326592",
+    fp: "result",
+    queryWord: query,
+    cl: "2",
+    lm: "-1",
+    ie: "utf-8",
+    oe: "utf-8",
+    st: "-1",
+    word: query,
+    pn: "0",
+    rn: String(Math.max(limit, 8)),
+    gsm: "1e",
+  })}`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": BROWSER_UA,
+      Accept: "application/json, text/plain, */*",
+      Referer: "https://image.baidu.com/",
+    },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("百度图片返回了非 JSON 内容（可能被反爬拦截）");
+  }
+  return (Array.isArray(data?.data) ? data.data : [])
+    .filter((item) => item && (item.middleURL || item.thumbURL))
+    .map(baiduCandidate)
+    .filter(Boolean);
+}
+
+/** 长句在 Wikimedia 里按 AND 匹配，词太多常返回 0；逐级退化成更短的关键词组合 */
+function searchVariants(query) {
+  const variants = [query];
+  const words = tokens(query);
+  for (const size of [4, 3, 2]) {
+    if (words.length > size) {
+      variants.push(words.slice(0, size).join(" "), words.slice(-size).join(" "));
+    }
+  }
+  return [...new Set(variants.map((item) => String(item).trim()).filter(Boolean))];
+}
+
+/** 搜索可替换的网络配图。自动模式优先中文网站（百度图片），不足再补 Openverse / Wikimedia。 */
+export async function searchPhotoCandidates(query, limit = 12, options = {}) {
   const clean = String(query || "").trim();
   if (!clean) return [];
+  const requested = String(options.provider || "auto").toLowerCase();
+  const provider = ["auto", "openverse", "wikimedia", "baidu"].includes(requested) ? requested : "auto";
   const wantsPeople = mentionsPeople(clean) && !chinaRelated(clean);
-  const queries = wantsPeople ? [`Chinese ${clean}`, clean] : [clean];
-  const seen = new Set();
-  const pages = [];
-  for (const item of queries) {
-    for (const page of await search(item)) {
-      const title = String(page?.title || "");
-      if (seen.has(title)) continue;
-      seen.add(title);
-      pages.push(page);
+  const chineseQuery = HAS_CJK.test(clean);
+  const order =
+    provider === "auto"
+      ? ["baidu", ...(chineseQuery ? ["wikimedia", "openverse"] : ["openverse", "wikimedia"])]
+      : [provider];
+
+  const seenQueries = new Set();
+  const queries = [];
+  for (const base of searchVariants(clean)) {
+    for (const item of wantsPeople && !chineseQuery ? [`Chinese ${base}`, base] : [base]) {
+      const key = `q:${item}`;
+      if (seenQueries.has(key)) continue;
+      seenQueries.add(key);
+      queries.push(item);
     }
-    if (wantsPeople) await sleep(600);
   }
-  const candidates = pages.map(candidateFromPage).filter(Boolean);
+
+  const collected = [];
+  const seen = new Set();
+  const add = (items) => {
+    for (const item of items) {
+      const key = `${item.provider}:${String(item.fileTitle || item.title || "").toLowerCase()}`;
+      const urlKey = String(item.downloadUrl || "");
+      if (seen.has(key) || (urlKey && seen.has(urlKey))) continue;
+      seen.add(key);
+      if (urlKey) seen.add(urlKey);
+      collected.push(item);
+    }
+  };
+
+  for (const source of order) {
+    for (const item of queries) {
+      try {
+        let hits =
+          source === "baidu"
+            ? await searchBaiduImages(item, limit)
+            : source === "openverse"
+              ? await searchOpenverse(item, limit)
+              : (await search(item)).map(candidateFromPage).filter(Boolean);
+        if (chineseQuery && source !== "baidu") {
+          hits = hits.filter((hit) => cjkRelevant(clean, hit.searchText || hit.title || ""));
+        }
+        add(hits);
+      } catch (err) {
+        if (provider !== "auto") throw err;
+      }
+      if (collected.length >= Math.min(limit, 6)) break;
+      if (wantsPeople) await sleep(600);
+    }
+    if (collected.length >= limit) break;
+  }
+
   if (wantsPeople) {
     const score = (item) => (chinaRelated(`${item.title} ${item.author} ${item.source}`) ? 1 : 0);
-    candidates.sort((a, b) => score(b) - score(a));
+    collected.sort((a, b) => score(b) - score(a));
   }
-  return candidates.slice(0, Math.max(1, limit));
+  return collected.slice(0, Math.max(1, limit)).map(({ searchText, ...item }) => item);
 }
 
 /** 把选中的网络候选图下载到 assets/photos，并登记来源信息 */
@@ -508,7 +718,21 @@ export async function savePhotoCandidate(root, key, candidate) {
   if (!fileTitle) throw new Error("候选图片缺少文件名");
   const photoDir = path.join(root, "assets", "photos");
   fs.mkdirSync(photoDir, { recursive: true });
-  const buffer = await download(thumbUrl(fileTitle, 1600));
+  const direct = String(candidate?.downloadUrl || "").trim();
+  const remoteThumb = String(candidate?.remoteThumb || "").trim();
+  const sources = [direct, remoteThumb].filter((item) => /^https?:\/\//i.test(item));
+  if (!sources.length) sources.push(thumbUrl(fileTitle, 1600));
+  let buffer = null;
+  let lastError = null;
+  for (const source of sources) {
+    try {
+      buffer = await download(source);
+      if (buffer?.length) break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (!buffer?.length) throw lastError || new Error("图片下载为空");
   if (!buffer?.length) throw new Error("图片下载为空");
   fs.writeFileSync(path.join(photoDir, `${key}.jpg`), buffer);
   const manifestFile = path.join(photoDir, "manifest.json");

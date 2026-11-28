@@ -3,6 +3,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { files, paths, video } from "./config.mjs";
 import { planScenes, loadAiConfig, resolveApiKey } from "./ai.mjs";
+import {
+  PLAN_VERSION,
+  normalizePlan,
+  planToScenes,
+  roleOfLayout,
+  variantsOfRole,
+  variantLayout,
+} from "./plan.mjs";
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -12,6 +20,8 @@ function arg(name, fallback) {
 
 const scriptPath = path.resolve(arg("script", files.script));
 const outPath = path.resolve(arg("out", files.slides));
+const planArg = String(arg("plan", "") || "").trim();
+const planPath = planArg ? path.resolve(planArg) : path.join(path.dirname(outPath), "plan.json");
 const seriesTitleArg = String(arg("series-title", "") || "").trim();
 const seriesTaglineArg = String(arg("series-tagline", "") || "").trim();
 
@@ -285,6 +295,34 @@ function sceneLayout(idx, total, words, clauses, hero, numericClauses) {
   return "abstract";
 }
 
+/** 内容驱动的幕角色：先判断这一幕在片子里干什么 */
+function roleForScene(idx, total, words, layout, hero, numericClauses) {
+  if (idx === 0) return "hook";
+  if (idx === total - 1) return "closing";
+  if (layout === "bars" || layout === "number") return "data";
+  if (layout === "compare" || /(相比|对比|相反|高于|低于|前者|后者)/.test(words)) return "compare";
+  if (/(步骤|流程|先[，,]|然后|接着|最后一步|第一步|第二步)/.test(words)) return "process";
+  if (layout === "list" || /(第一|第二|其一|其二|首先|其次)/.test(words)) return "list";
+  if (/[？?]/.test(words)) return "quote";
+  if (/(位于|地点|现场|走进|来到|深圳|香港|上海|北京|维港|中环|九龙|南山|福田)/.test(words)) return "place";
+  if (/(原来|真相|真相是|发现|揭晓|最终|结论|答案)/.test(words)) return "reveal";
+  return roleOfLayout(layout);
+}
+
+function chooseVariant(role, idx, layout, numericCount, hero) {
+  const list = variantsOfRole(role);
+  if (role === "hook") return list[idx % list.length];
+  if (role === "closing") return list[0];
+  if (role === "data") {
+    if (layout === "bars") return "bars";
+    if (numericCount >= 2) return "stat-row";
+    if (hero) return "stat-hero";
+    return idx % 2 === 0 ? "progress" : "stat-row";
+  }
+  if (role === "list") return idx % 2 === 0 ? "list-stack" : numericCount >= 1 ? "list-cards" : "list-chips";
+  return list[idx % list.length];
+}
+
 let scenes = groups.map(([from, to], idx) => {
   const lines = sentences.slice(from, to);
   const words = lines.join("");
@@ -298,7 +336,10 @@ let scenes = groups.map(([from, to], idx) => {
 
   const numericClauses = clauses.filter((c) => /\d/.test(c));
   const title = pickTitle(clauses, clauses[0] || "…");
-  const layout = sceneLayout(idx, groups.length, words, clauses, hero, numericClauses);
+  const baseLayout = sceneLayout(idx, groups.length, words, clauses, hero, numericClauses);
+  const role = roleForScene(idx, groups.length, words, baseLayout, hero, numericClauses);
+  const variant = chooseVariant(role, idx, baseLayout, numericClauses.length, hero);
+  const layout = variantLayout(variant);
 
   const stripMarks = (c) => c.replace(/[“”"]/g, "");
   const DROP_LEAD = /^(这|那|为什么|为何|如何|怎样|怎么|是否|不管|不论|无论|如果|假如|即使|哪怕)/;
@@ -339,12 +380,18 @@ let scenes = groups.map(([from, to], idx) => {
     kicker: `${String(idx + 1).padStart(2, "0")} / ${String(groups.length).padStart(2, "0")}`,
     barTitle,
     tag: barTitle,
+    role,
+    variant,
     layout,
+    focal: role === "data" ? "number" : role === "quote" ? "quote" : "title",
+    transition: idx === 0 ? "cut" : layout === "hero" ? "scale" : layout === "closing" ? "fade" : "fade",
+    pace: "steady",
     title,
     bullets,
     number: hero ? hero.number : "",
     unit: hero ? simplifyUnit(hero.unit) : "",
     emphasis,
+    emphasisCues: emphasis.map((text) => ({ text })),
     lines,
     lineIds,
     speech: joinSentences(lines),
@@ -355,17 +402,19 @@ let scenes = groups.map(([from, to], idx) => {
   };
 });
 
-// 避免连续两幕同一版式造成节奏单一
-for (let i = 1; i < scenes.length - 1; i += 1) {
+// 避免连续两幕同一构图变体，保持节奏
+for (let i = 1; i < scenes.length; i += 1) {
   const cur = scenes[i];
   const prev = scenes[i - 1];
-  if (cur.layout === prev.layout && (cur.layout === "abstract" || cur.layout === "band")) {
-    const next = scenes[i + 1];
-    cur.layout = cur.layout === "band" ? "abstract" : next?.layout === "band" ? "list" : "band";
-  }
+  if (!cur.variant || cur.variant !== prev.variant) continue;
+  const list = variantsOfRole(cur.role);
+  const index = Math.max(0, list.indexOf(cur.variant));
+  cur.variant = list[(index + 1) % list.length] || cur.variant;
+  cur.layout = variantLayout(cur.variant);
 }
 
 let planSource = "heuristic";
+let planModel = "";
 
 function emphasisOf(lines) {
   const list = [];
@@ -378,69 +427,86 @@ function emphasisOf(lines) {
   return list;
 }
 
-try {
-  const totalChars = sentences.join("").replace(/\s/g, "").length;
-  console.log(`[01] 文案解析：${sentences.length} 句 / ${totalChars} 字`);
-  const cfg = loadAiConfig();
-  if (cfg.enabled) {
-    const hasKey = Boolean(resolveApiKey(cfg));
-    console.log(`[01] AI 分镜：${cfg.model} @ ${cfg.baseUrl}（key ${hasKey ? "已配置" : `缺失：${cfg.keyEnv}`}，temperature ${cfg.temperature}）`);
-    if (hasKey) console.log("[01] 正在请求模型，等待结构化分镜…");
-  }
+function logScene(scene) {
+  console.log(
+    `[01] ${scene.id} [${scene.role || "?"}/${scene.variant || scene.layout}] 「${scene.title}」 · ` +
+      `${scene.lines.length} 句 / ${scene.bullets.length} 要点 · 图 ${scene.photoKey}` +
+      (scene.photoQuery ? ` ← "${scene.photoQuery}"` : ""),
+  );
+}
 
-  const planned = await planScenes(sentences);
-  if (planned.ok && planned.scenes.length >= 4) {
-    const usage = planned.usage
-      ? `tokens ${planned.usage.prompt_tokens ?? "?"}+${planned.usage.completion_tokens ?? "?"}`
-      : "tokens 未返回";
-    console.log(`[01] AI 返回正常：${(planned.elapsedMs / 1000).toFixed(1)}s，${usage}，${planned.scenes.length} 幕`);
-    scenes = planned.scenes.map((item, idx) => {
-      const lines = item.sentences.map((n) => sentences[n - 1]).filter(Boolean);
-      const lineIds = item.sentences.map((n) => slides[n - 1]?.id).filter(Boolean);
-      return {
-        id: `sc${String(idx + 1).padStart(2, "0")}`,
-        index: idx,
-        total: planned.scenes.length,
-        kicker: `${String(idx + 1).padStart(2, "0")} / ${String(planned.scenes.length).padStart(2, "0")}`,
-        barTitle: item.barTitle,
-        tag: item.barTitle,
-        layout: item.layout,
-        title: item.title,
-        bullets: item.bullets,
-        number: item.number,
-        unit: item.unit,
-        emphasis: emphasisOf(lines),
-        lines,
-        lineIds,
-        speech: joinSentences(lines),
-        photoKey: item.photoKey,
-        photoQuery: item.photoQuery,
-        wikiTitle: item.wikiTitle,
-        mood: item.mood,
-      };
-    });
-    planSource = `ai:${planned.model}`;
-    fs.writeFileSync(
-      path.join(path.dirname(outPath), "plan.ai.json"),
-      JSON.stringify({ model: planned.model, createdAt: new Date().toISOString(), scenes: planned.scenes }, null, 2),
-      "utf8",
-    );
-    console.log(`分镜来源：AI（${planned.model}）`);
-    for (const s of scenes) {
-      console.log(
-        `[01] ${s.id} [${s.layout}] 「${s.title}」 · ${s.lines.length} 句 / ${s.bullets.length} 要点 · 图 ${s.photoKey}` +
-          (s.photoQuery ? ` ← "${s.photoQuery}"` : ""),
-      );
+function readExternalPlan() {
+  let raw = null;
+  try {
+    const file = planArg ? planPath : [path.join(path.dirname(outPath), "plan.json"), path.join(paths.output, "plan.json")]
+      .find((candidate) => fs.existsSync(candidate));
+    if (!file) return null;
+    raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    const meta = raw?.meta || {};
+    if (!planArg) {
+      if (meta.source !== "external") return null;
+      if (meta.scriptHash && meta.scriptHash !== scriptHash) {
+        console.warn(`[01] 外部方案与当前文案不一致（${String(meta.scriptHash).slice(0, 8)} ≠ ${scriptHash.slice(0, 8)}），已忽略`);
+        return null;
+      }
+      if (!meta.scriptHash) return null;
     }
-  } else if (planned.reason && planned.reason !== "disabled") {
-    console.warn(`[01] AI 分镜不可用：${planned.reason}；已回退规则版`);
-    if (planned.preview) console.warn(`[01] 模型原始输出片段：${planned.preview}`);
-    if (planned.elapsedMs) console.warn(`[01] 本次请求耗时 ${(planned.elapsedMs / 1000).toFixed(1)}s`);
-  } else {
-    console.log("[01] 分镜来源：规则版（AI 未启用）");
+    const scenesPlan = normalizePlan(raw, sentences.length);
+    if (!scenesPlan) {
+      console.warn(`[01] 外部方案结构不合格（需连续覆盖 ${sentences.length} 句、4-9 幕），已忽略`);
+      return null;
+    }
+    return { scenes: scenesPlan, model: String(meta.model || "external"), file };
+  } catch (err) {
+    if (planArg) console.warn(`[01] 读取外部方案失败：${err?.message || err}`);
+    return null;
   }
-} catch (err) {
-  console.warn(`[01] AI 分镜异常：${err?.message || err}；已回退规则版`);
+}
+
+const externalPlan = readExternalPlan();
+if (externalPlan) {
+  scenes = planToScenes(externalPlan.scenes, sentences, slides);
+  planSource = "external";
+  planModel = externalPlan.model;
+  console.log(`[01] 使用外部导演方案：${path.basename(externalPlan.file)} · ${scenes.length} 幕`);
+  for (const scene of scenes) logScene(scene);
+} else {
+  try {
+    const totalChars = sentences.join("").replace(/\s/g, "").length;
+    console.log(`[01] 文案解析：${sentences.length} 句 / ${totalChars} 字`);
+    const cfg = loadAiConfig();
+    if (cfg.enabled) {
+      const hasKey = Boolean(resolveApiKey(cfg));
+      console.log(`[01] AI 分镜：${cfg.model} @ ${cfg.baseUrl}（key ${hasKey ? "已配置" : `缺失：${cfg.keyEnv}`}，temperature ${cfg.temperature}）`);
+      if (hasKey) console.log("[01] 正在请求模型，等待结构化分镜…");
+    }
+
+    const planned = await planScenes(sentences);
+    if (planned.ok && planned.scenes.length >= 4) {
+      const usage = planned.usage
+        ? `tokens ${planned.usage.prompt_tokens ?? "?"}+${planned.usage.completion_tokens ?? "?"}`
+        : "tokens 未返回";
+      console.log(`[01] AI 返回正常：${(planned.elapsedMs / 1000).toFixed(1)}s，${usage}，${planned.scenes.length} 幕`);
+      scenes = planToScenes(planned.scenes, sentences, slides);
+      planSource = `ai:${planned.model}`;
+      planModel = planned.model;
+      fs.writeFileSync(
+        path.join(path.dirname(outPath), "plan.ai.json"),
+        JSON.stringify({ version: PLAN_VERSION, model: planned.model, createdAt: new Date().toISOString(), scenes: planned.scenes }, null, 2),
+        "utf8",
+      );
+      console.log(`分镜来源：AI（${planned.model}）`);
+      for (const scene of scenes) logScene(scene);
+    } else if (planned.reason && planned.reason !== "disabled") {
+      console.warn(`[01] AI 分镜不可用：${planned.reason}；已回退规则版`);
+      if (planned.preview) console.warn(`[01] 模型原始输出片段：${planned.preview}`);
+      if (planned.elapsedMs) console.warn(`[01] 本次请求耗时 ${(planned.elapsedMs / 1000).toFixed(1)}s`);
+    } else {
+      console.log("[01] 分镜来源：规则版（AI 未启用）");
+    }
+  } catch (err) {
+    console.warn(`[01] AI 分镜异常：${err?.message || err}；已回退规则版`);
+  }
 }
 
 const FOOD_RE = /吃|美食|餐厅|火锅|生蚝|乳鸽|椰子鸡|探店|小吃|茶餐厅|烧味|手信/;
@@ -721,10 +787,44 @@ const payload = {
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify(payload, null, 2), "utf8");
 
+const slideOrder = new Map(slides.map((slide, index) => [slide.id, index + 1]));
+const planPayload = {
+  version: PLAN_VERSION,
+  meta: {
+    source: planSource === "external" ? "external" : planSource.startsWith("ai") ? "ai" : "heuristic",
+    model: planModel || planSource,
+    scriptHash,
+    createdAt: new Date().toISOString(),
+  },
+  scenes: scenes.map((scene) => ({
+    sentences: scene.lineIds.map((id) => slideOrder.get(id)).filter(Boolean),
+    role: scene.role,
+    variant: scene.variant,
+    title: scene.title,
+    barTitle: scene.barTitle,
+    bullets: scene.bullets,
+    number: scene.number || "",
+    unit: scene.unit || "",
+    focal: scene.focal || "title",
+    transition: scene.transition || "fade",
+    pace: scene.pace || "steady",
+    emphasis:
+      Array.isArray(scene.emphasisCues) && scene.emphasisCues.length
+        ? scene.emphasisCues
+        : (scene.emphasis || []).map((text) => ({ text })),
+    media: {
+      photoKey: scene.photoKey === "topic" ? "" : scene.photoKey || "",
+      photoQuery: scene.photoQuery || "",
+      wikiTitle: scene.wikiTitle || "",
+    },
+  })),
+};
+fs.writeFileSync(planPath, JSON.stringify(planPayload, null, 2), "utf8");
+
 console.log(`分镜完成：${slides.length} 句 / ${scenes.length} 幕 -> ${outPath}`);
 for (const s of scenes) {
   console.log(
-    `  ${s.id} [${s.layout}] ${s.title}` +
+    `  ${s.id} [${s.role || "?"}/${s.variant || s.layout}] ${s.title}` +
       (s.number ? ` | ${s.number}${s.unit}` : "") +
       ` | ${s.lineIds.length} 句` +
       (s.photoKey ? ` | 图 ${s.photoKey}` : ""),

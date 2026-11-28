@@ -510,6 +510,7 @@ const state = {
   voiceUploadFromInput: false,
   prep: { state: "idle", stage: "", logs: [] },
   lastPrepDoneAt: 0,
+  plan: null,
   runPlan: null,
   savedScript: "",
   autoPrep: (() => {
@@ -536,6 +537,7 @@ const state = {
   })(),
   previewDraft: null,
   networkPicker: null,
+  networkBusy: "",
   env: [],
   job: null,
   render: null,
@@ -2152,6 +2154,107 @@ function storyboardData() {
   return state.prep?.storyboard || state.motion?.storyboard || {};
 }
 
+const ROLE_LABELS = {
+  hook: "钩子",
+  claim: "主张",
+  data: "数据",
+  compare: "对比",
+  list: "清单",
+  quote: "引语",
+  process: "流程",
+  place: "地点",
+  reveal: "揭晓",
+  closing: "收尾",
+};
+
+function renderPlanState() {
+  const tag = $("#planState");
+  const note = $("#planNote");
+  const plan = state.plan;
+  const active = Boolean(plan?.exists && plan?.external);
+  if (tag) {
+    tag.textContent = active
+      ? plan.stale
+        ? "外部方案已过期"
+        : `外部方案 ${plan.count || 0} 幕`
+      : "未导入";
+  }
+  if (note) {
+    note.textContent = active
+      ? plan.stale
+        ? "文案已变化，重新导出并导入方案后才会生效。"
+        : `已锁定 ${plan.count || 0} 幕外部方案；清除后恢复 AI / 规则版分镜。`
+      : "导入后会立即重生成预览稿，不触发配音与渲染。";
+  }
+}
+
+async function refreshPlanState() {
+  try {
+    state.plan = await api("/api/plan");
+  } catch {
+    state.plan = null;
+  }
+  renderPlanState();
+}
+
+async function copyPlanPrompt() {
+  try {
+    const data = await api("/api/plan/export");
+    await navigator.clipboard.writeText(data.prompt || "");
+    toast("已复制导演 Prompt，粘贴给高级模型即可", "ok");
+  } catch (err) {
+    toast(err.message || "导出 Prompt 失败", "error");
+  }
+}
+
+async function downloadPlanPrompt() {
+  try {
+    const res = await fetch(U("/api/plan/export?format=markdown"), { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `director-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (err) {
+    toast(err.message || "下载 Prompt 失败", "error");
+  }
+}
+
+async function importPlanFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const data = await api("/api/plan/import", {
+      method: "POST",
+      body: JSON.stringify({ plan: parsed, apply: true, model: "external" }),
+    });
+    state.plan = { exists: true, external: true, count: data.count, meta: { source: "external" } };
+    renderPlanState();
+    toast(`已导入 ${data.count} 幕外部方案，正在重生成预览…`, "ok");
+    setTimeout(() => refreshStoryboardMeta(), 1200);
+    setTimeout(() => refreshStoryboardMeta(), 5000);
+  } catch (err) {
+    toast(err.message || "导入方案失败", "error");
+  }
+}
+
+async function clearExternalPlan() {
+  try {
+    await api("/api/plan", { method: "DELETE" });
+    state.plan = { exists: false };
+    renderPlanState();
+    toast("已清除外部方案，下次更新分镜会恢复自动分镜", "ok");
+  } catch (err) {
+    toast(err.message || "清除失败", "error");
+  }
+}
+
 function renderStoryboardStatus() {
   const status = storyboardData();
   const prep = state.prep || {};
@@ -2716,11 +2819,23 @@ function renderNetworkPicker(picker) {
                 <span>${esc(String(item.title || "").replace(/^File:/i, ""))}</span>
               </button>`,
             )
-            .join("")}</div>`
-        : `<div class="network-picker-hint">输入关键词后搜索，点一张图即可替换这一幕。</div>`;
+            .join("")}</div>${
+            candidates.some((item) => item.provider === "baidu")
+              ? `<div class="network-picker-hint">中文网页图来自公开搜索结果，版权需自行确认。</div>`
+              : ""
+          }`
+        : picker.searched
+          ? `<div class="network-picker-hint warn">没找到相关图片，换成更短的关键词或切换图源再试。</div>`
+          : `<div class="network-picker-hint">输入关键词后搜索，自动优先中文网站；点一张图即可替换这一幕。</div>`;
   return `<div class="network-picker">
       <form class="network-picker-form" data-network-form="${esc(picker.sceneId)}">
-        <input type="text" data-network-query value="${esc(picker.query || "")}" placeholder="英文关键词，如 football training" />
+        <input type="text" data-network-query value="${esc(picker.query || "")}" placeholder="中文/英文关键词，如 万项、football training" />
+        <select data-network-source aria-label="图源">
+          <option value="auto"${picker.source === "auto" ? " selected" : ""}>自动（中文优先）</option>
+          <option value="baidu"${picker.source === "baidu" ? " selected" : ""}>中文网页</option>
+          <option value="wikimedia"${picker.source === "wikimedia" ? " selected" : ""}>Wikimedia</option>
+          <option value="openverse"${picker.source === "openverse" ? " selected" : ""}>Openverse</option>
+        </select>
         <button type="submit" class="btn tiny" ${picker.loading ? "disabled" : ""}>搜索</button>
         <button type="button" class="btn tiny ghost" data-network-close>收起</button>
       </form>
@@ -2734,25 +2849,51 @@ function openNetworkPicker(sceneId) {
   state.networkPicker = {
     sceneId,
     query: scene.networkPhotoQuery || scene.photoQuery || String(scene.photoKey || "").replace(/-/g, " "),
+    source: "auto",
     candidates: [],
     loading: false,
+    searched: false,
     error: "",
   };
   renderMaterials();
 }
 
-async function searchSceneNetwork(sceneId, query) {
+async function searchSceneNetwork(sceneId, query, source = "auto") {
   const clean = String(query || "").trim();
-  state.networkPicker = { sceneId, query: clean, candidates: [], loading: true, error: "" };
+  state.networkPicker = {
+    sceneId,
+    query: clean,
+    source,
+    candidates: [],
+    loading: true,
+    searched: false,
+    error: "",
+  };
   renderMaterials();
   try {
     const data = await api("/api/scene/network/search", {
       method: "POST",
-      body: JSON.stringify({ sceneId, query: clean }),
+      body: JSON.stringify({ sceneId, query: clean, source }),
     });
-    state.networkPicker = { sceneId, query: data.query || clean, candidates: data.candidates || [], loading: false, error: "" };
+    state.networkPicker = {
+      sceneId,
+      query: data.query || clean,
+      source,
+      candidates: data.candidates || [],
+      loading: false,
+      searched: true,
+      error: "",
+    };
   } catch (err) {
-    state.networkPicker = { sceneId, query: clean, candidates: [], loading: false, error: err.message || "搜索失败" };
+    state.networkPicker = {
+      sceneId,
+      query: clean,
+      source,
+      candidates: [],
+      loading: false,
+      searched: true,
+      error: err.message || "搜索失败",
+    };
   }
   renderMaterials();
 }
@@ -2772,6 +2913,33 @@ async function applySceneNetwork(sceneId, candidate) {
     await refreshStoryboardMeta();
   } catch (err) {
     toast(err.message || "换图失败", "error");
+  }
+}
+
+async function reassignSceneNetworkImage(sceneId) {
+  if (state.networkBusy) return;
+  state.networkBusy = sceneId;
+  renderMaterials();
+  try {
+    const data = await api("/api/scene/network/reassign", {
+      method: "POST",
+      body: JSON.stringify({ sceneId }),
+    });
+    if (data.motion) state.motion = data.motion;
+    state.networkPicker = null;
+    state.networkBusy = "";
+    renderMaterials();
+    renderMotionLab();
+    const title = String(data.candidate?.title || "")
+      .replace(/^File:/i, "")
+      .replace(/\.[^.]+$/, "")
+      .replace(/[_-]+/g, " ");
+    toast(title ? `已重配本幕：${title}` : "已重配本幕网络图", "ok");
+    await refreshStoryboardMeta();
+  } catch (err) {
+    state.networkBusy = "";
+    renderMaterials();
+    toast(err.message || "重配失败", "error");
   }
 }
 
@@ -2869,6 +3037,12 @@ function renderMaterials() {
           ? `<button type="button" class="scene-photo-restore" data-scene-photo="${esc(current.id)}" data-photo-source="material">用回素材图</button>`
           : "";
       const networkButton = `<button type="button" class="scene-photo-restore" data-network-pick="${esc(current.id)}">换网络素材</button>`;
+      const reassignSource = String(current.networkPhotoQuery || current.networkPhotoKey || "").trim();
+      const canReassign = Boolean(reassignSource) && reassignSource !== "topic" && current.layout !== "closing";
+      const busy = state.networkBusy === current.id;
+      const rerollButton = canReassign
+        ? `<button type="button" class="scene-photo-restore" data-network-reassign="${esc(current.id)}" ${busy ? "disabled" : ""}>${busy ? "重配中…" : "重配本幕图"}</button>`
+        : "";
       const picker = state.networkPicker?.sceneId === current.id ? renderNetworkPicker(state.networkPicker) : "";
       const layoutButton = material
         ? `<button type="button" class="scene-layout-btn${state.layoutSceneId === current.id ? " active" : ""}" data-scene-layout="${esc(current.id)}">${state.layoutSceneId === current.id ? "收起布局" : "调整布局"}</button>`
@@ -2880,9 +3054,10 @@ function renderMaterials() {
             ? `<img src="/media/photos/${encodeURIComponent(photo)}" alt="" loading="lazy" />`
             : `<div class="mp-noimg">${esc(scene.layout || "无图")}</div>`;
           const badge = scene.layout === "closing" ? "收尾" : scene.photoSource === "material" ? "素材" : "网络";
+          const roleTag = scene.role ? ` · ${ROLE_LABELS[scene.role] || scene.role}${scene.variant ? `/${scene.variant}` : ""}` : "";
           return `<button type="button" class="mp-item${scene.id === current.id ? " active" : ""}" data-scene-select="${esc(scene.id)}">
             ${thumb}
-            <span class="mp-item-copy"><b>${esc(scene.kicker || "")} ${esc(scene.barTitle || scene.title || "")}</b><span>${esc(previewSceneSource(scene))}</span></span>
+            <span class="mp-item-copy"><b>${esc(scene.kicker || "")} ${esc(scene.barTitle || scene.title || "")}</b><span>${esc(previewSceneSource(scene))}${esc(roleTag)}</span></span>
             <span class="mp-item-tag${scene.photoSource === "material" ? " material" : ""}">${badge}</span>
           </button>`;
         })
@@ -2893,10 +3068,10 @@ function renderMaterials() {
           <div class="mp-stage" id="mpStage">${previewCanvasMarkup(current, draft)}</div>
           <div class="mp-meta">
             <span class="mp-badge${material ? "" : " muted"}">${material ? "素材排版" : "成片内置版式 · 近似预览"}</span>
-            <b>${esc(current.kicker || "")} ${esc(current.barTitle || current.title || "")}</b>
+            <b>${esc(current.kicker || "")} ${esc(current.barTitle || current.title || "")}${current.role ? ` · ${esc(ROLE_LABELS[current.role] || current.role)}${current.variant ? `/${esc(current.variant)}` : ""}` : ""}</b>
             <span title="${esc(sourceDetail)}">${esc(sourceDetail)}</span>
           </div>
-          <div class="mp-actions">${restore}${networkButton}${layoutButton}</div>
+          <div class="mp-actions">${restore}${rerollButton}${networkButton}${layoutButton}</div>
           ${picker}
         </div>`;
       window.requestAnimationFrame(fitMaterialPreview);
@@ -4281,6 +4456,17 @@ function bind() {
     await requestStoryboardPrep({ force: true, reason: "手动更新" });
   });
 
+  $("#planExport").addEventListener("click", copyPlanPrompt);
+  $("#planDownload").addEventListener("click", downloadPlanPrompt);
+  $("#planImport").addEventListener("click", () => $("#planFile").click());
+  $("#planFile").addEventListener("change", (event) => {
+    const file = (event.target.files || [])[0];
+    event.target.value = "";
+    if (file) importPlanFile(file);
+  });
+  $("#planClear").addEventListener("click", clearExternalPlan);
+  refreshPlanState();
+
   $("#storyboardRetry").addEventListener("click", async () => {
     const ok = await saveAll(true, false);
     if (!ok) return;
@@ -4324,6 +4510,11 @@ function bind() {
   });
 
   const onScenePreviewClick = (event) => {
+    const rerollBtn = event.target.closest("[data-network-reassign]");
+    if (rerollBtn) {
+      void reassignSceneNetworkImage(rerollBtn.dataset.networkReassign);
+      return;
+    }
     const pickBtn = event.target.closest("[data-network-pick]");
     if (pickBtn) {
       openNetworkPicker(pickBtn.dataset.networkPick);
@@ -4380,7 +4571,8 @@ function bind() {
     if (!form) return;
     event.preventDefault();
     const query = form.querySelector("[data-network-query]")?.value || "";
-    void searchSceneNetwork(form.dataset.networkForm, query);
+    const source = form.querySelector("[data-network-source]")?.value || "auto";
+    void searchSceneNetwork(form.dataset.networkForm, query, source);
   });
 
   const layoutEditor = $("#sceneLayoutEditor");

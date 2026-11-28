@@ -1,14 +1,17 @@
 import { Composition } from "remotion";
+import type { FC } from "react";
 import { defaultLayout } from "./components/LayoutContext";
 import { OralVideo } from "./OralVideo";
 import { PortsDemo } from "./ported/PortsDemo";
 import type { VideoProps } from "./types";
 
+const OralVideoAny = OralVideo as unknown as FC<Record<string, unknown>>;
+
 export const RemotionRoot = () => (
   <>
     <Composition
       id="OralVideo"
-      component={OralVideo}
+      component={OralVideoAny}
       width={1080}
       height={1920}
       fps={30}
@@ -22,10 +25,11 @@ export const RemotionRoot = () => (
         } as VideoProps
       }
       calculateMetadata={({ props }) => {
-        const scenes = (props as VideoProps).scenes ?? [];
+        const video = props as unknown as VideoProps;
+        const scenes = video.scenes ?? [];
         const total = scenes.length
           ? scenes.reduce((sum, scene) => sum + (scene.durationInFrames ?? 90), 0)
-          : (props as VideoProps).slides.reduce(
+          : video.slides.reduce(
               (sum, slide) => sum + (slide.durationInFrames ?? 90),
               0,
             );

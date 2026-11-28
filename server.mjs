@@ -23,6 +23,7 @@ const PIPELINE_ROOT = process.env.OD_PIPELINE_ROOT ? path.resolve(process.env.OD
 const motionLib = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "motion.mjs")).href);
 const aiLib = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "ai.mjs")).href);
 const promptLib = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "prompts.mjs")).href);
+const planLib = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "plan.mjs")).href);
 const HOST = process.env.OD_UI_HOST || "127.0.0.1";
 const PORT = Number(process.env.OD_UI_PORT || 4310);
 
@@ -41,6 +42,7 @@ const PHOTO_DIR = path.join(PIPELINE_ROOT, "assets", "photos");
 const PRESET_FILE = path.join(PIPELINE_ROOT, "pipeline", "layout-presets.json");
 const PROPS_FILE = path.join(PIPELINE_ROOT, "output", "props.json");
 const SLIDES_FILE = path.join(PIPELINE_ROOT, "output", "slides.json");
+const PLAN_FILE = path.join(PIPELINE_ROOT, "output", "plan.json");
 const PHOTO_OVERRIDE_FILE = path.join(PIPELINE_ROOT, "pipeline", "photo-overrides.json");
 const SCENE_LAYOUT_FILE = path.join(PIPELINE_ROOT, "pipeline", "scene-layouts.json");
 const LAYOUT_TEMPLATE_FILE = path.join(PIPELINE_ROOT, "pipeline", "layout-templates.json");
@@ -431,11 +433,52 @@ async function sceneNetworkQuery(sceneId, fallback = "") {
   return query;
 }
 
-async function searchSceneNetwork(sceneId, query) {
+async function searchSceneNetwork(sceneId, query, source = "auto") {
   const clean = await sceneNetworkQuery(sceneId, query);
   const photos = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "photos.mjs")).href);
-  const candidates = await photos.searchPhotoCandidates(clean, 12);
+  const candidates = await photos.searchPhotoCandidates(clean, 12, { provider: source });
   return { query: clean, candidates };
+}
+
+function networkPhotoTitle(value) {
+  return String(value || "")
+    .replace(/^File:/i, "")
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/[_\s]+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** 只重配选中的一幕：按该幕现有检索词换一张未在其他幕使用过的网络图 */
+async function reassignSceneNetwork(sceneId, query = "") {
+  const props = readJson(PROPS_FILE, null);
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  const scene = scenes.find((item) => String(item.id || "") === String(sceneId || ""));
+  if (!scene) throw new Error("找不到这一幕，请先更新分镜");
+  const clean = String(
+    query || scene.networkPhotoQuery || scene.photoQuery || String(scene.networkPhotoKey || scene.photoKey || "").replace(/-/g, " "),
+  ).trim();
+  if (!clean) throw new Error("这一幕没有可用的搜索词，请用「换网络素材」手动搜索");
+  const photos = await import(pathToFileURL(path.join(PIPELINE_ROOT, "pipeline", "photos.mjs")).href);
+  const candidates = await photos.searchPhotoCandidates(clean, 16);
+  if (!candidates.length) throw new Error("没有找到新的候选图，试试换关键词");
+  const currentTitle = networkPhotoTitle(scene.wikiTitle || scene.networkWikiTitle || scene.photoKey);
+  const usedTitles = new Set(scenes.map((item) => networkPhotoTitle(item.wikiTitle)).filter(Boolean));
+  const isDifferent = (item) => networkPhotoTitle(item.fileTitle || item.title) !== currentTitle;
+  const unused = candidates.filter((item) => {
+    const title = networkPhotoTitle(item.fileTitle || item.title);
+    return title && title !== currentTitle && !usedTitles.has(title);
+  });
+  const pool = unused.length ? unused : candidates.filter(isDifferent);
+  if (!pool.length) throw new Error("这一幕没有更多可替换的新图片了，换个搜索词试试");
+  const candidate = pool[0];
+  const updated = await setSceneNetworkPhoto(sceneId, candidate, clean);
+  return {
+    scene: updated,
+    query: clean,
+    candidate: { title: candidate.fileTitle || candidate.title, thumb: candidate.thumb },
+    remaining: Math.max(0, pool.length - 1),
+  };
 }
 
 async function setSceneNetworkPhoto(sceneId, candidate, query) {
@@ -620,6 +663,106 @@ function applyLayoutTemplate(id, sceneId) {
   return { template, ...result };
 }
 
+function currentSentences() {
+  const slides = readJson(SLIDES_FILE, null);
+  const list = Array.isArray(slides?.slides)
+    ? slides.slides.map((slide) => String(slide?.speech || slide?.title || "")).filter((text) => text.trim())
+    : [];
+  if (list.length) return list;
+  const props = readJson(PROPS_FILE, null);
+  return (Array.isArray(props?.scenes) ? props.scenes : []).flatMap((scene) =>
+    Array.isArray(scene?.lines) ? scene.lines : [],
+  ).filter((text) => String(text || "").trim());
+}
+
+function planInputBundle() {
+  const sentences = currentSentences();
+  const slides = readJson(SLIDES_FILE, null);
+  const ui = readJson(UI_CONFIG, {});
+  let script = "";
+  try {
+    script = fs.readFileSync(SCRIPT_FILE, "utf8");
+  } catch {
+    script = sentences.join("\n");
+  }
+  const input = planLib.buildDirectorInput(sentences, {
+    brief: slides?.meta?.seriesTagline || slides?.meta?.seriesTitle || "",
+    script,
+    stylePack: { id: ui.styleId || "amber", motion: ui.motion || "standard" },
+  });
+  return {
+    version: planLib.INPUT_VERSION,
+    sentences,
+    input,
+    prompt: planLib.directorPrompt(input),
+    schema: planLib.schemaSample(),
+    roles: planLib.catalog(),
+    transitions: planLib.TRANSITIONS,
+    focals: planLib.FOCALS,
+  };
+}
+
+function storedPlan() {
+  const raw = readJson(PLAN_FILE, null);
+  if (!raw || !Array.isArray(raw.scenes)) return { exists: false, plan: null };
+  return {
+    exists: true,
+    external: raw?.meta?.source === "external",
+    plan: raw,
+    count: raw.scenes.length,
+    meta: raw.meta || {},
+    stale: Boolean(currentScriptHash() && raw?.meta?.scriptHash && raw.meta.scriptHash !== currentScriptHash()),
+  };
+}
+
+function summarizePlan(scenes) {
+  return scenes.map((scene, index) => ({
+    index,
+    role: scene.role,
+    variant: scene.variant,
+    layout: scene.layout,
+    title: scene.title,
+    sentences: scene.sentences,
+    transition: scene.transition,
+  }));
+}
+
+async function importPlan(raw, apply = true) {
+  const sentences = currentSentences();
+  if (!sentences.length) throw new Error("还没有分镜或文案，先保存文案并生成一次分镜");
+  const plan = raw?.plan && typeof raw.plan === "object" ? raw.plan : raw;
+  const normalized = planLib.normalizePlan(plan, sentences.length);
+  if (!normalized) {
+    throw new Error(
+      `方案结构不合格：需要 4-9 幕，sentences 从 1 开始连续覆盖全部 ${sentences.length} 句，且每幕有 title。`,
+    );
+  }
+  const scriptHash = currentScriptHash();
+  const stored = {
+    version: planLib.PLAN_VERSION,
+    meta: {
+      source: "external",
+      model: String(raw?.model || plan?.model || "external").slice(0, 60),
+      scriptHash,
+      createdAt: new Date().toISOString(),
+    },
+    scenes: normalized,
+  };
+  writeJson(PLAN_FILE, stored);
+  let prep = null;
+  if (apply) {
+    prep = await runStoryboardPrep({ force: true, autoMotion: false, reason: "外部导演方案" });
+  }
+  return {
+    ok: true,
+    count: normalized.length,
+    scenes: summarizePlan(normalized),
+    stored: "output/plan.json",
+    applied: Boolean(apply),
+    prep,
+  };
+}
+
 function sceneList() {
   const props = readJson(PROPS_FILE, null);
   const config = motionLib.readMotion();
@@ -641,6 +784,11 @@ function sceneList() {
       barTitle: scene.barTitle || "",
       bullets: Array.isArray(scene.bullets) ? scene.bullets : [],
       layout: scene.layout || "band",
+      role: scene.role || "",
+      variant: scene.variant || "",
+      focal: scene.focal || "",
+      transition: scene.transition || "fade",
+      emphasis: Array.isArray(scene.emphasis) ? scene.emphasis : [],
       kicker: scene.kicker || `${String(index + 1).padStart(2, "0")}`,
       chapter: scene.chapter || "",
       materialName: scene.materialName || "",
@@ -2906,6 +3054,85 @@ const MIME = {
   ".webp": "image/webp",
 };
 
+const IMAGE_PROXY_HOSTS = new Set([
+  "api.openverse.org",
+  "commons.wikimedia.org",
+  "upload.wikimedia.org",
+  "thumb.wikimedia.org",
+]);
+const IMAGE_PROXY_UA = "OralVideoPipeline/1.0 (local project)";
+const IMAGE_PROXY_BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const IMAGE_PROXY_EXTRA = new Map();
+const IMAGE_PROXY_EXTRA_TTL = 60 * 60 * 1000;
+
+/** 只放行本次搜索结果里出现过的图片主机，避免把代理变成任意 URL 抓取器 */
+function allowImageProxy(raw) {
+  try {
+    const target = new URL(String(raw || ""));
+    if (target.protocol !== "https:") return null;
+    IMAGE_PROXY_EXTRA.set(target.hostname.toLowerCase(), Date.now() + IMAGE_PROXY_EXTRA_TTL);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function imageProxyTarget(raw) {
+  try {
+    const target = new URL(String(raw || ""));
+    if (target.protocol !== "https:") return null;
+    const host = target.hostname.toLowerCase();
+    const allowedUntil = IMAGE_PROXY_EXTRA.get(host) || 0;
+    if (!IMAGE_PROXY_HOSTS.has(host) && allowedUntil < Date.now()) return null;
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+async function proxyImage(req, res, raw) {
+  const target = imageProxyTarget(raw);
+  if (!target) {
+    sendJson(res, 400, { error: "不支持的图片地址" });
+    return;
+  }
+  let upstream;
+  const baiduHost = /baidu\.com|bdimg\.com|bcebos\.com/i.test(target.hostname);
+  const headers = {
+    "User-Agent": baiduHost ? IMAGE_PROXY_BROWSER_UA : IMAGE_PROXY_UA,
+    Accept: "*/*",
+  };
+  if (baiduHost) headers.Referer = "https://image.baidu.com/";
+  try {
+    upstream = await fetch(target, {
+      headers,
+      redirect: "follow",
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (err) {
+    sendJson(res, 502, { error: `图片源连接失败：${err?.message || err}` });
+    return;
+  }
+  const finalUrl = imageProxyTarget(upstream.url || target.href) || allowImageProxy(upstream.url);
+  if (!upstream.ok || !finalUrl) {
+    sendJson(res, 502, { error: `图片源返回 ${upstream.status}` });
+    return;
+  }
+  const type = String(upstream.headers.get("content-type") || "");
+  if (!/^image\//i.test(type)) {
+    sendJson(res, 502, { error: `图片源返回了非图片内容：${type || "未知"}` });
+    return;
+  }
+  const buffer = Buffer.from(await upstream.arrayBuffer());
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": buffer.length,
+    "Cache-Control": "public, max-age=86400",
+  });
+  res.end(req.method === "HEAD" ? undefined : buffer);
+}
+
 function serveFile(req, res, file, download = false) {
   const stat = fs.statSync(file);
   const ext = path.extname(file).toLowerCase();
@@ -3354,6 +3581,61 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === "/api/plan" && req.method === "GET") {
+      sendJson(res, 200, { ...storedPlan(), roles: planLib.catalog(), version: planLib.PLAN_VERSION });
+      return;
+    }
+
+    if (pathname === "/api/plan/export" && req.method === "GET") {
+      const bundle = planInputBundle();
+      if (String(url.searchParams.get("format") || "") === "markdown") {
+        res.writeHead(200, {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(bundle.prompt);
+        return;
+      }
+      sendJson(res, 200, bundle);
+      return;
+    }
+
+    if (pathname === "/api/plan/import" && req.method === "POST") {
+      const body = await readBody(req);
+      try {
+        sendJson(res, 200, await importPlan(body, body.apply !== false));
+      } catch (err) {
+        sendJson(res, 400, { error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (pathname === "/api/plan" && req.method === "DELETE") {
+      try {
+        fs.rmSync(PLAN_FILE, { force: true });
+        sendJson(res, 200, { ok: true, removed: "output/plan.json" });
+      } catch (err) {
+        sendJson(res, 400, { error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (pathname === "/api/prompts/templates" && req.method === "GET") {
+      const readTemplate = (name, fallback) => {
+        try {
+          return fs.readFileSync(path.join(PIPELINE_ROOT, "pipeline", "prompts", name), "utf8");
+        } catch {
+          return fallback;
+        }
+      };
+      sendJson(res, 200, {
+        director: readTemplate("director.v1.md", planLib.directorPrompt(planLib.buildDirectorInput([]))),
+        styleExtract: readTemplate("style-extract.v1.md", planLib.styleExtractPrompt()),
+        version: planLib.PLAN_VERSION,
+      });
+      return;
+    }
+
     if (pathname === "/api/layout-presets" && req.method === "GET") {
       sendJson(res, 200, { presets: readPresets() });
       return;
@@ -3499,7 +3781,15 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       try {
         if (activeJob) throw new Error("成片生成中，等结束后再换网络图");
-        const result = await searchSceneNetwork(body.sceneId, body.query);
+        const result = await searchSceneNetwork(body.sceneId, body.query, body.source);
+        result.candidates = (result.candidates || []).map((item) => {
+          allowImageProxy(item.thumb);
+          return {
+            ...item,
+            remoteThumb: item.thumb || "",
+            thumb: item.thumb ? `/api/scene/network/thumb?u=${encodeURIComponent(item.thumb)}` : "",
+          };
+        });
         sendJson(res, 200, result);
       } catch (err) {
         sendJson(res, 400, { error: err?.message || String(err) });
@@ -3513,6 +3803,26 @@ const server = http.createServer(async (req, res) => {
         if (activeJob) throw new Error("成片生成中，等结束后再换网络图");
         const scene = await setSceneNetworkPhoto(body.sceneId, body.candidate, body.query);
         sendJson(res, 200, { ok: true, sceneId: scene.id, photoKey: scene.photoKey, motion: motionState() });
+      } catch (err) {
+        sendJson(res, 400, { error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (pathname === "/api/scene/network/reassign" && req.method === "POST") {
+      const body = await readBody(req);
+      try {
+        if (activeJob) throw new Error("成片生成中，等结束后再换网络图");
+        const result = await reassignSceneNetwork(body.sceneId, body.query);
+        sendJson(res, 200, {
+          ok: true,
+          sceneId: result.scene.id,
+          photoKey: result.scene.photoKey,
+          candidate: result.candidate,
+          query: result.query,
+          remaining: result.remaining,
+          motion: motionState(),
+        });
       } catch (err) {
         sendJson(res, 400, { error: err?.message || String(err) });
       }
@@ -3789,6 +4099,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       serveFile(req, res, file);
+      return;
+    }
+
+    if (pathname === "/api/scene/network/thumb" && (req.method === "GET" || req.method === "HEAD")) {
+      await proxyImage(req, res, url.searchParams.get("u"));
       return;
     }
 

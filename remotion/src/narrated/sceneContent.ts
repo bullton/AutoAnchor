@@ -70,6 +70,6 @@ export const sceneContentGeometry = (
     contentTop,
     contentLeft,
     contentWidth,
-    contentAlign: style.contentAlign,
+    contentAlign: style.contentAlign as "left" | "center" | "right",
   };
 };

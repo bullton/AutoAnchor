@@ -520,7 +520,8 @@ export const StatCard: React.FC<{
   unit?: string;
   appear: number;
   highlight?: boolean;
-}> = ({ label, value, unit = "", appear, highlight = false }) => {
+  bare?: boolean;
+}> = ({ label, value, unit = "", appear, highlight = false, bare = false }) => {
   const { palette, look } = useStyle();
   return (
     <div
@@ -528,14 +529,15 @@ export const StatCard: React.FC<{
         flex: 1,
         padding: "26px 22px",
         borderRadius: look.radius,
-        background: palette.bgSoft,
-        border: `1.5px solid ${highlight ? `${palette.accent}66` : palette.line}`,
+        background: bare ? "transparent" : palette.bgSoft,
+        border: bare ? "1.5px solid transparent" : `1.5px solid ${highlight ? `${palette.accent}66` : palette.line}`,
         textAlign: "center",
         opacity: appear,
         transform: `translateY(${(1 - appear) * 20}px)`,
+        textShadow: bare ? "0 2px 18px rgba(0,0,0,0.75)" : undefined,
       }}
     >
-      <div style={{ fontSize: 23, color: palette.inkDim, letterSpacing: look.kickerTracking }}>{label}</div>
+      <div style={{ fontSize: 23, color: bare ? palette.ink : palette.inkDim, letterSpacing: look.kickerTracking }}>{label}</div>
       <div
         style={{
           marginTop: 8,
@@ -661,6 +663,7 @@ export const Body: React.FC<{ scene: SceneData; children: React.ReactNode; style
   const { palette } = useStyle();
   const { height } = useVideoConfig();
   const geometry = sceneContentGeometry(scene, box, height);
+  const wrapStyle = scene.variant ? { width: "100%" } : bodyWrapStyle(layout.body);
   return (
     <div
       style={{
@@ -678,7 +681,7 @@ export const Body: React.FC<{ scene: SceneData; children: React.ReactNode; style
     >
       <div
         style={{
-          ...bodyWrapStyle(layout.body),
+          ...wrapStyle,
           display: "flex",
           flexDirection: "column",
           alignItems: "flex-start",

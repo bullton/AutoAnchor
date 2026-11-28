@@ -594,6 +594,19 @@
               <p class="muted small ai-note">兼容 OpenAI 协议的服务都能用：DeepSeek、通义、Ollama 等只需改接口地址与模型名。Key 取环境变量，未设置时回退规则版。</p>
             </div>
 
+            <div class="card">
+              <div class="card-head"><span>外部导演方案</span><span class="mini-tag" id="planState">未导入</span></div>
+              <p class="muted small">把当前文案导出成给高级模型的 Prompt；模型返回的 JSON 可直接导入，按「幕角色 × 构图变体」重排画面。导入后会立即刷新预览稿，不触发配音与渲染。</p>
+              <div class="editor-actions">
+                <button id="planExport" class="btn small" type="button">复制 Prompt</button>
+                <button id="planDownload" class="btn small ghost" type="button">导出 .md</button>
+                <button id="planImport" class="btn small" type="button">导入方案</button>
+                <button id="planClear" class="btn small danger" type="button">清除</button>
+              </div>
+              <input type="file" id="planFile" accept="application/json,.json" class="hidden" />
+              <p class="muted small" id="planNote">导入后会立即重生成预览稿，不触发配音与渲染。</p>
+            </div>
+
             <div class="motion-lab card">
               <div class="card-head">
                 <span>AI 动画</span>

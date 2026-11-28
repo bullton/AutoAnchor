@@ -1,12 +1,20 @@
 import React from "react";
-import { AbsoluteFill, Series } from "remotion";
+import { AbsoluteFill, Series, interpolate, useCurrentFrame } from "remotion";
 import { useStyle } from "../components/StyleContext";
 import type { SceneData, VideoProps } from "../types";
 import { MaterialLayout, SCENE_RENDERERS } from "./layouts";
+import { VARIANT_FALLBACK_LAYOUT, VARIANT_RENDERERS } from "./variants";
 import { SceneShell } from "./SceneShell";
 import { AvatarLayer } from "./AvatarLayer";
 import { Masthead } from "./Masthead";
 import { MotionProvider } from "./sceneMotion";
+
+const resolveRenderer = (scene: SceneData, isMaterial: boolean) => {
+  if (isMaterial && scene.photo && scene.layout !== "closing") return MaterialLayout;
+  if (scene.variant && VARIANT_RENDERERS[scene.variant]) return VARIANT_RENDERERS[scene.variant];
+  const fallback = scene.variant ? VARIANT_FALLBACK_LAYOUT[scene.variant] : "";
+  return SCENE_RENDERERS[fallback || scene.layout] || SCENE_RENDERERS.band;
+};
 
 const Background: React.FC = () => {
   const { palette, look } = useStyle();
@@ -92,6 +100,8 @@ const Background: React.FC = () => {
   );
 };
 
+const norm = (text: string) => String(text || "").replace(/[\s，。！？、“”"'：:；;·—\-]/g, "");
+
 const creditText = (props: VideoProps) => {
   const list = props.meta?.credits || [];
   if (!list.length) return "";
@@ -114,6 +124,17 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
   const resolvedFont = palette.font;
   const scenes = props.scenes || [];
   const credits = creditText(props);
+  const seriesTitle = String(props.meta?.seriesTitle || "").trim();
+  const mastheadDuplicates = Boolean(seriesTitle) && scenes.some((scene) => norm(scene.title) === norm(seriesTitle));
+  const frame = useCurrentFrame();
+  const firstDuration = scenes[0]?.durationInFrames ?? 0;
+  const mastheadOpacity =
+    firstDuration > 0
+      ? interpolate(frame, [Math.max(0, firstDuration - 14), firstDuration], [1, 0], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      : 0;
 
   return (
     <AbsoluteFill style={{ fontFamily: resolvedFont }}>
@@ -122,16 +143,13 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
         {scenes.map((scene: SceneData) => {
           const isMaterial =
             scene.photoSource === "material" || /(^|\/)custom-[^/]+$/i.test(String(scene.photo || ""));
-          const Renderer =
-            isMaterial && scene.photo && scene.layout !== "closing"
-              ? MaterialLayout
-              : SCENE_RENDERERS[scene.layout] || SCENE_RENDERERS.band;
+          const Renderer = resolveRenderer(scene, isMaterial);
           const withCredits =
             scene.layout === "closing" ? ({ ...scene, credits } as SceneData & { credits: string }) : scene;
           return (
             <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
               <MotionProvider motion={scene.motion}>
-                <SceneShell duration={scene.durationInFrames}>
+                <SceneShell duration={scene.durationInFrames} transition={scene.transition}>
                   <Renderer scene={withCredits} />
                 </SceneShell>
               </MotionProvider>
@@ -140,7 +158,11 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
         })}
       </Series>
       <AvatarLayer />
-      <Masthead title={props.meta?.seriesTitle} tagline={props.meta?.seriesTagline} />
+      {seriesTitle && !mastheadDuplicates && mastheadOpacity > 0.01 ? (
+        <AbsoluteFill style={{ opacity: mastheadOpacity }}>
+          <Masthead title={seriesTitle} tagline={props.meta?.seriesTagline} />
+        </AbsoluteFill>
+      ) : null}
     </AbsoluteFill>
   );
 };

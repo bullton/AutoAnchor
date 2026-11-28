@@ -468,7 +468,7 @@ def main():
             with open(summary_path, encoding="utf-8") as fh:
                 payload = json.load(fh)
         payload["output_dir"] = dest
-        payload["kernel_url"] = url
+        payload["kernel_url"] = f"https://www.kaggle.com/code/{kernel}"
         payload["kernel"] = kernel
         with open(os.path.abspath(args.json_out), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)

@@ -1569,8 +1569,9 @@ input[type="range"]::-webkit-slider-thumb {
 .mp-actions .scene-layout-btn:hover,
 .mp-actions .scene-layout-btn.active { border-color: rgba(232, 163, 61, 0.55); color: var(--accent); background: rgba(232, 163, 61, 0.1); }
 .network-picker { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
-.network-picker-form { display: flex; align-items: center; gap: 6px; margin: 0; }
-.network-picker-form input { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font-size: 10px; }
+.network-picker-form { display: flex; align-items: center; gap: 6px; margin: 0; flex-wrap: wrap; }
+.network-picker-form input { flex: 1 1 120px; min-width: 0; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font-size: 10px; }
+.network-picker-form select { flex: 0 0 auto; max-width: 88px; padding: 5px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--faint); font-size: 10px; }
 .network-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; max-height: 250px; overflow: auto; }
 .network-candidate { display: flex; flex-direction: column; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); overflow: hidden; cursor: pointer; text-align: left; }
 .network-candidate img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; }
@@ -1578,6 +1579,7 @@ input[type="range"]::-webkit-slider-thumb {
 .network-candidate:hover { border-color: rgba(232, 163, 61, 0.55); }
 .network-picker-hint { font-size: 10px; color: var(--faint); }
 .network-picker-hint.error { color: var(--danger); }
+.network-picker-hint.warn { color: var(--warn); }
 .mp-list { display: flex; flex-direction: column; gap: 6px; max-height: 560px; overflow: auto; padding-right: 2px; }
 .mp-item {
   display: flex;
