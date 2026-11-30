@@ -1,29 +1,74 @@
 import React from "react";
-import { AbsoluteFill } from "remotion";
+import { AbsoluteFill, useVideoConfig } from "remotion";
+import { useLayout } from "../components/LayoutContext";
 import { useStyle } from "../components/StyleContext";
-import { SIDE } from "./tokens";
-import { splitTitleLines, textUnits } from "./titleBreak";
+import { canvasMetrics } from "./tokens";
+import { fitTitleBlock } from "./titleBreak";
 
-const MASTHEAD_WIDTH = 1080 - SIDE * 2 - 36;
+const clampNum = (v: number | undefined, min: number, max: number, fb: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
+};
 
 export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title, tagline }) => {
   const { palette, look } = useStyle();
+  const layout = useLayout();
+  const { width, height } = useVideoConfig();
+  const cm = canvasMetrics(width, height);
+  const mastheadInnerW = width - cm.side * 2;
+  const mastheadTextW = Math.max(240, mastheadInnerW - 36);
+  const m = layout.masthead;
+  const tb = layout.titleBar;
+  const mastheadScale = clampNum(m?.scale, 0.5, 1.8, 1);
+  const mastheadOffsetX = Math.round(clampNum(m?.offsetX, -320, 320, 0));
+  const mastheadOffsetY = Math.round(clampNum(m?.offsetY, -120, 480, 0));
+  const titleBarScale = clampNum(tb?.scale, 0.5, 1.8, 1);
+  const titleBarOffsetX = Math.round(clampNum(tb?.offsetX, -320, 320, 0));
+  const titleBarOffsetY = Math.round(clampNum(tb?.offsetY, -280, 360, 0));
+
   const seriesTitle = String(title || "").trim();
   const seriesTagline = String(tagline || "").trim();
   if (!seriesTitle) return null;
-  const lines = splitTitleLines(seriesTitle);
-  const maxChars = Math.max(...lines.map((line) => Array.from(line).length));
-  const maxUnits = Math.max(...lines.map((line) => textUnits(line)));
-  const size = Math.max(64, Math.min(140, Math.floor((MASTHEAD_WIDTH - maxChars) / (maxUnits * 1.03))));
-  const barHeight = Math.round(size * 1.02 * lines.length + (lines.length > 1 ? 4 : 0));
+
+  const fit = fitTitleBlock(seriesTitle, {
+    width: mastheadTextW,
+    maxHeight: cm.mastheadMaxHeight,
+    maxSize: cm.mastheadMaxSize,
+    minSize: cm.mastheadMinSize,
+    hardMinSize: 28,
+    lineHeight: 1.06,
+    letterSpacing: look.titleTracking,
+    maxLines: 3,
+    preferSingleMaxUnits: cm.isLandscape ? 14 : 8,
+    maxUnitsPerLine: cm.isLandscape ? 18 : 11,
+  });
+  const lines = fit.lines;
+  const size = Math.max(24, Math.round(fit.size * mastheadScale));
+  const barHeight = Math.round(size * 1.06 * lines.length + (lines.length > 1 ? 6 : 0));
   const centered = look.titleAlign === "center";
   const barWidth = look.rule === "hairline" ? 3 : 6;
+
+  const tagFit = seriesTagline
+    ? fitTitleBlock(seriesTagline, {
+        width: mastheadInnerW,
+        maxHeight: Math.round(120 * Math.max(0.7, cm.scaleY)),
+        maxSize: cm.mastheadTagMaxSize,
+        minSize: cm.mastheadTagMinSize,
+        hardMinSize: 18,
+        lineHeight: 1.3,
+        letterSpacing: look.kickerTracking,
+        maxLines: 3,
+        preferSingleMaxUnits: cm.isLandscape ? 28 : 18,
+        maxUnitsPerLine: cm.isLandscape ? 36 : 24,
+      })
+    : { lines: [], size: 28 };
+  const tagSize = Math.max(16, Math.round(tagFit.size * titleBarScale));
 
   const cornerMark = () => {
     const base: React.CSSProperties = {
       position: "absolute",
-      right: SIDE,
-      top: 162,
+      right: cm.side,
+      top: cm.mastheadTop + mastheadOffsetY + Math.round(86 * Math.max(0.65, cm.scaleY)),
       background: palette.accent,
       opacity: 0.9,
     };
@@ -35,8 +80,8 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
         <div
           style={{
             position: "absolute",
-            right: SIDE,
-            top: 150,
+            right: cm.side,
+            top: cm.mastheadTop + mastheadOffsetY + Math.round(74 * Math.max(0.65, cm.scaleY)),
             fontFamily: look.displayFont,
             fontSize: 34,
             fontWeight: 700,
@@ -55,9 +100,9 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
       <div
         style={{
           position: "absolute",
-          left: SIDE,
-          right: SIDE,
-          top: 76,
+          left: cm.side + mastheadOffsetX,
+          width: mastheadInnerW,
+          top: cm.mastheadTop + mastheadOffsetY,
           display: "flex",
           flexDirection: centered ? "column" : "row",
           alignItems: centered ? "center" : "flex-start",
@@ -89,19 +134,20 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
             }}
           />
         )}
-        <div style={{ minWidth: 0, textAlign: centered ? "center" : "left" }}>
+        <div style={{ minWidth: 0, maxWidth: "100%", flex: 1, textAlign: centered ? "center" : "left" }}>
           {lines.map((line, i) => (
             <div
               key={i}
               style={{
                 fontFamily: look.displayFont,
                 fontSize: size,
-                lineHeight: 1.02,
+                lineHeight: 1.06,
                 fontWeight: look.titleWeight,
                 letterSpacing: look.titleTracking,
                 textTransform: look.titleTransform,
                 color: i === 0 ? palette.ink : palette.accent,
-                whiteSpace: "nowrap",
+                whiteSpace: "normal",
+                overflowWrap: "anywhere",
                 textShadow: i === 0 ? "0 4px 26px rgba(0,0,0,0.55)" : "0 4px 26px rgba(0,0,0,0.5)",
                 textAlign: centered ? "center" : "left",
               }}
@@ -111,24 +157,27 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
           ))}
         </div>
       </div>
-      {seriesTagline ? (
+      {tagFit.lines.length ? (
         <div
           style={{
             position: "absolute",
-            left: SIDE,
-            right: SIDE,
-            top: 76 + barHeight + (centered ? 54 : 24),
+            left: cm.side + titleBarOffsetX,
+            width: mastheadInnerW,
+            top: cm.mastheadTop + mastheadOffsetY + barHeight + (centered ? 46 : 22) + titleBarOffsetY,
             fontFamily: look.displayFont,
-            fontSize: 28,
-            lineHeight: 1.2,
+            fontSize: tagSize,
+            lineHeight: 1.3,
             letterSpacing: look.kickerTracking,
             textTransform: look.kickerTransform,
             fontWeight: 500,
             color: palette.inkDim,
             textAlign: centered ? "center" : "left",
+            overflowWrap: "anywhere",
           }}
         >
-          {seriesTagline}
+          {tagFit.lines.map((line, i) => (
+            <div key={i}>{line}</div>
+          ))}
         </div>
       ) : null}
       {cornerMark()}

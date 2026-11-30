@@ -2,12 +2,33 @@ import React from "react";
 import { Easing, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { useStyle } from "../components/StyleContext";
 import { bodyWrapStyle, useLayout } from "../components/LayoutContext";
-import type { SceneData } from "../types";
+import type { Palette } from "../theme";
+import type { EmphasisCue, SceneData } from "../types";
+
+export function isLightHex(hex: string): boolean {
+  const clean = String(hex || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 160;
+}
+
+export function softCardBg(palette: Palette): string {
+  return isLightHex(palette.bg) ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.10)";
+}
 import { useSafeBox } from "./layoutBox";
-import { motionIntensity, motionSpeed, useSceneMotion } from "./sceneMotion";
-import { sceneContentGeometry } from "./sceneContent";
-import { PHOTO_H, SAFE_BOTTOM, SIDE, TITLE_H, WIDTH, photoFillHeight } from "./tokens";
-import { splitTitleLines, textUnits } from "./titleBreak";
+import {
+  focalProfile,
+  motionIntensity,
+  motionSpeed,
+  useSceneFocal,
+  useSceneMotion,
+  useScenePace,
+} from "./sceneMotion";
+import { NO_TITLEBAR_VARIANTS, isMaterialScene, sceneContentGeometry } from "./sceneContent";
+import { canvasMetrics, photoFillHeight } from "./tokens";
+import { fitTitleBlock } from "./titleBreak";
 
 const titleSize = (text: string): number => {
   const n = text.length;
@@ -29,8 +50,9 @@ export const Headline: React.FC<{
   const { palette, look } = useStyle();
   const frame = useCurrentFrame();
   const motion = useSceneMotion();
+  const scenePace = useScenePace();
   const I = motionIntensity(motion);
-  const speed = motionSpeed(motion);
+  const speed = motionSpeed(motion, scenePace);
   const dur = Math.max(10, Math.round(18 * speed));
   const enter = interpolate(frame, [start, start + dur], [0, 1], {
     extrapolateLeft: "clamp",
@@ -83,6 +105,124 @@ export const Headline: React.FC<{
     >
       {shown}
     </div>
+  );
+};
+
+interface HighlightSegment {
+  text: string;
+  cue: EmphasisCue | null;
+}
+
+function splitHighlightedSegments(text: string, cues: EmphasisCue[]): HighlightSegment[] {
+  if (!text || !cues.length) return [{ text, cue: null }];
+  const sorted = [...cues]
+    .filter((item) => item && item.text && item.text.trim().length > 0)
+    .sort((a, b) => b.text.length - a.text.length);
+  if (!sorted.length) return [{ text, cue: null }];
+
+  const cueMap = new Map<string, EmphasisCue>();
+  for (const item of sorted) {
+    if (!cueMap.has(item.text)) cueMap.set(item.text, item);
+  }
+  const escaped = [...cueMap.keys()].map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(${escaped.join("|")})`, "g");
+
+  const out: HighlightSegment[] = [];
+  let cursor = 0;
+  for (const m of text.matchAll(re)) {
+    const idx = m.index ?? 0;
+    const hit = m[0];
+    if (idx > cursor) out.push({ text: text.slice(cursor, idx), cue: null });
+    out.push({ text: hit, cue: cueMap.get(hit) || null });
+    cursor = idx + hit.length;
+  }
+  if (cursor < text.length) out.push({ text: text.slice(cursor), cue: null });
+  return out.length ? out : [{ text, cue: null }];
+}
+
+export const HighlightedText: React.FC<{
+  text: string;
+  cues?: EmphasisCue[];
+  fallbackWords?: string[];
+}> = ({ text, cues, fallbackWords }) => {
+  const { palette } = useStyle();
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const motion = useSceneMotion();
+  const scenePace = useScenePace();
+  const focal = useSceneFocal();
+  const fp = focalProfile(focal);
+  const speed = motionSpeed(motion, scenePace);
+  const I = motionIntensity(motion);
+
+  const effectiveCues: EmphasisCue[] =
+    Array.isArray(cues) && cues.length
+      ? cues
+      : (Array.isArray(fallbackWords) ? fallbackWords : []).map((word, idx) => ({
+          text: word,
+          at: 0.4 + idx * 0.9,
+        }));
+
+  if (!effectiveCues.length || !text) return <>{text}</>;
+  const segments = splitHighlightedSegments(text, effectiveCues);
+  if (segments.length === 1 && !segments[0].cue) return <>{text}</>;
+
+  const sweepDur = Math.max(6, Math.round(9 * speed));
+
+  return (
+    <>
+      {segments.map((seg, i) => {
+        if (!seg.cue) return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+        const triggerFrame = Math.max(0, Math.round((Number(seg.cue.at) || 0) * fps) - fp.keywordLeadFrames);
+        const p = interpolate(frame, [triggerFrame, triggerFrame + sweepDur], [0, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+          easing: Easing.out(Easing.cubic),
+        });
+        const bouncePeak = 1 + 0.05 * Math.min(1.2, I);
+        const pulse = interpolate(
+          frame,
+          [triggerFrame, triggerFrame + 5, triggerFrame + 14],
+          [1, bouncePeak, 1],
+          {
+            extrapolateLeft: "clamp",
+            extrapolateRight: "clamp",
+          },
+        );
+        const active = p > 0.15;
+        return (
+          <span
+            key={`${seg.text}-${i}`}
+            style={{
+              position: "relative",
+              display: "inline-block",
+              color: active ? palette.accent : undefined,
+              fontWeight: active ? 700 : undefined,
+              transform: p > 0 ? `scale(${pulse})` : undefined,
+              transformOrigin: "center bottom",
+              paddingBottom: 2,
+            }}
+          >
+            {seg.text}
+            {p > 0.02 ? (
+              <span
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  bottom: 0,
+                  width: `${p * 100}%`,
+                  height: 3,
+                  borderRadius: 2,
+                  background: palette.accent,
+                  opacity: 0.85 * p,
+                  pointerEvents: "none",
+                }}
+              />
+            ) : null}
+          </span>
+        );
+      })}
+    </>
   );
 };
 
@@ -141,32 +281,52 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
   const { palette, look } = useStyle();
   const frame = useCurrentFrame();
   const box = useSafeBox();
+  const layout = useLayout();
+  const motion = useSceneMotion();
+  const scenePace = useScenePace();
+  const focal = useSceneFocal();
+  const fp = focalProfile(focal);
+  const dur = Math.max(10, Math.round(15 * motionSpeed(motion, scenePace)));
   const centered = look.titleAlign === "center";
-  const enter = interpolate(frame, [0, 15], [0, 1], {
+  const enter = interpolate(frame, [fp.titleDelay, fp.titleDelay + dur], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
   });
-  const titleChars = Array.from(String(title || ""));
-  const titleLines = splitTitleLines(title || "");
-  const maxChars = Math.max(1, ...titleLines.map((line) => Array.from(line).length));
-  const maxUnits = Math.max(1, ...titleLines.map((line) => textUnits(line)));
-  const barTitleSize = titleChars.length
-    ? Math.max(34, Math.min(54, Math.floor((box.width - maxChars * 1.2) / (maxUnits * 1.03))))
-    : 54;
+  const tb = layout.titleBar;
+  const tbScale = Math.min(1.8, Math.max(0.5, Number(tb?.scale) || 1));
+  const tbOffsetX = Math.min(320, Math.max(-320, Math.round(Number(tb?.offsetX) || 0)));
+  const tbOffsetY = Math.min(360, Math.max(-280, Math.round(Number(tb?.offsetY) || 0)));
+
+  const { width, height } = useVideoConfig();
+  const cm = canvasMetrics(width, height);
+  const fit = fitTitleBlock(title || "", {
+    width: box.width,
+    maxHeight: Math.round(168 * Math.max(0.7, cm.scaleY)),
+    maxSize: Math.round(70 * Math.max(0.76, cm.scaleY)),
+    minSize: Math.round(32 * Math.max(0.78, cm.scaleY)),
+    hardMinSize: 24,
+    lineHeight: 1.2,
+    letterSpacing: look.titleTracking,
+    maxLines: 3,
+    preferSingleMaxUnits: cm.isLandscape ? 16 : 11,
+    maxUnitsPerLine: cm.isLandscape ? 20 : 14,
+  });
+  const titleLines = fit.lines;
+  const barTitleSize = titleLines.length ? Math.max(22, Math.round(fit.size * tbScale)) : 64;
   return (
     <div
       style={{
         position: "absolute",
         left: 0,
         top: 0,
-        width: WIDTH,
-        height: TITLE_H,
-        overflow: "hidden",
-        opacity: enter,
+        width,
+        height: cm.titleH,
+        overflow: overlay ? "visible" : "hidden",
+        opacity: enter * fp.titleOpacity,
         zIndex: 20,
         background: overlay
-          ? `linear-gradient(180deg, ${palette.bg}F2 0%, ${palette.bg}DE 42%, ${palette.bg}A8 68%, ${palette.bg}52 86%, ${palette.bg}00 100%)`
+          ? "none"
           : `linear-gradient(100deg, ${palette.bgSoft} 0%, ${palette.bg} 62%, ${palette.bgSoft} 100%)`,
       }}
     >
@@ -182,10 +342,10 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
       <div
         style={{
           position: "absolute",
-          left: box.left,
-          top: 500,
+          left: box.left + tbOffsetX,
+          top: cm.titleBarTop + tbOffsetY,
           width: box.width,
-          height: 140,
+          minHeight: Math.round(165 * Math.max(0.65, cm.scaleY)),
           display: "flex",
           alignItems: "center",
           transform: `translateY(${(1 - enter) * -18}px)`,
@@ -195,24 +355,23 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
           style={{
             fontFamily: look.displayFont,
             fontSize: barTitleSize,
-            lineHeight: 1.22,
+            lineHeight: 1.2,
             letterSpacing: look.titleTracking,
             fontWeight: look.titleWeight,
             textTransform: look.titleTransform,
             color: palette.ink,
             whiteSpace: "normal",
-            overflow: "hidden",
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
             maxWidth: box.width,
             width: "100%",
             textAlign: centered ? "center" : "left",
-            textShadow: "0 3px 22px rgba(0,0,0,0.5)",
+            textShadow: "0 4px 28px rgba(0,0,0,0.72), 0 1px 6px rgba(0,0,0,0.58)",
           }}
         >
           {titleLines.map((line, index) => (
-            <div key={index} style={{ whiteSpace: "nowrap" }}>
+            <div key={index} style={{ overflowWrap: "anywhere" }}>
               {line}
             </div>
           ))}
@@ -235,14 +394,17 @@ export const PhotoLayer: React.FC<{
 }> = ({ src, variant = "band", duration, focus = "center 38%", dim = 0.5, start = 0, ghost, label, aspect }) => {
   const { palette, look } = useStyle();
   const frame = useCurrentFrame();
+  const { width: canvasW, height: canvasH } = useVideoConfig();
   const motion = useSceneMotion();
+  const focal = useSceneFocal();
+  const fp = focalProfile(focal);
   const I = motionIntensity(motion);
   const prog = interpolate(frame - start, [0, Math.max(1, duration)], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.inOut(Easing.quad),
   });
-  const k = interpolate(prog, [0, 1], [1.04, 1.04 + 0.07 * I]);
+  const k = interpolate(prog, [0, 1], [1.04, 1.04 + 0.07 * I * fp.photoZoomBoost]);
   const photoKind = motion?.photo;
   const photoTransform =
     photoKind === "none"
@@ -265,8 +427,8 @@ export const PhotoLayer: React.FC<{
           position: "absolute",
           left: 0,
           top: 0,
-          width: WIDTH,
-          height: photoFillHeight(aspect),
+          width: canvasW,
+          height: photoFillHeight(aspect, canvasH),
         }
       : { position: "absolute", inset: 0 };
 
@@ -309,7 +471,7 @@ export const PhotoLayer: React.FC<{
             <div
               style={{
                 position: "absolute",
-                left: SIDE,
+                left: canvasMetrics(canvasW, canvasH).side,
                 top: 0,
                 height: "100%",
                 display: "flex",
@@ -356,7 +518,7 @@ export const PhotoLayer: React.FC<{
         <>
           <div style={{ position: "absolute", inset: 0, background: overlay }} />
           {dim > 0 ? (
-            <div style={{ position: "absolute", inset: 0, background: palette.bg, opacity: Math.min(0.18, dim * 0.4) }} />
+            <div style={{ position: "absolute", inset: 0, background: palette.bg, opacity: Math.min(0.18, dim * fp.photoDimScale * 0.4) }} />
           ) : null}
           <div
             style={{
@@ -375,6 +537,9 @@ export const PhotoLayer: React.FC<{
 /** 无实拍图时的抽象纹理：等距斜�?+ 光斑，代替空�?*/
 export const AbstractTexture: React.FC = () => {
   const { palette } = useStyle();
+  const { width, height } = useVideoConfig();
+  const cm = canvasMetrics(width, height);
+  const count = Math.max(14, Math.ceil(width / 110) + 4);
   return (
     <div style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
       <div
@@ -385,13 +550,13 @@ export const AbstractTexture: React.FC = () => {
         }}
       />
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, opacity: 0.5 }}>
-        {Array.from({ length: 14 }).map((_, i) => (
+        {Array.from({ length: count }).map((_, i) => (
           <line
             key={i}
             x1={-220 + i * 110}
             y1={0}
             x2={-40 + i * 110}
-            y2={PHOTO_H + 200}
+            y2={cm.photoH + 200}
             stroke={palette.line}
             strokeWidth={1}
           />
@@ -403,10 +568,12 @@ export const AbstractTexture: React.FC = () => {
 
 export const PlotGrid: React.FC<{ duration: number; height?: number }> = ({
   duration,
-  height = photoFillHeight(null),
+  height,
 }) => {
   const { palette } = useStyle();
   const frame = useCurrentFrame();
+  const { width: canvasW, height: canvasH } = useVideoConfig();
+  const resolvedH = height ?? photoFillHeight(null, canvasH);
   const appear = interpolate(frame, [0, 26], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -418,10 +585,10 @@ export const PlotGrid: React.FC<{ duration: number; height?: number }> = ({
   cols.forEach((cw) => {
     let y = 0;
     rows.forEach((rh) => {
-      plots.push({ x: x + 6, y: y + 6, w: WIDTH * cw - 12, h: height * rh - 12 });
-      y += height * rh;
+      plots.push({ x: x + 6, y: y + 6, w: canvasW * cw - 12, h: resolvedH * rh - 12 });
+      y += resolvedH * rh;
     });
-    x += WIDTH * cw;
+    x += canvasW * cw;
   });
   return (
     <div
@@ -429,14 +596,14 @@ export const PlotGrid: React.FC<{ duration: number; height?: number }> = ({
         position: "absolute",
         left: 0,
         top: 0,
-        width: WIDTH,
-        height,
+        width: canvasW,
+        height: resolvedH,
         overflow: "hidden",
         opacity: appear,
       }}
     >
-      <svg width={WIDTH} height={height}>
-        <rect x={0} y={0} width={WIDTH} height={height} fill={palette.bg} />
+      <svg width={canvasW} height={resolvedH}>
+        <rect x={0} y={0} width={canvasW} height={resolvedH} fill={palette.bg} />
         {plots.map((p, i) => (
           <rect
             key={i}
@@ -474,7 +641,7 @@ export const Card: React.FC<{
   return (
     <div
       style={{
-        background: palette.bgSoft,
+        background: softCardBg(palette),
         border: `${look.rule === "none" ? 1 : 1.5}px solid ${palette.line}`,
         borderRadius: look.radius,
         padding: "24px 28px",
@@ -498,15 +665,17 @@ export const Chip: React.FC<{
       style={{
         opacity: appear,
         transform: `translateY(${(1 - appear) * 14}px)`,
-        padding: "15px 26px",
+        padding: "18px 30px",
         borderRadius: look.kickerShape === "pill" ? 999 : look.radius,
         border: `1.5px solid ${highlight ? palette.accent : palette.line}`,
-        background: highlight ? palette.accentSoft : "transparent",
+        background: softCardBg(palette),
         color: highlight ? palette.accent : palette.inkDim,
-        fontSize: 27,
+        fontSize: 38,
         fontWeight: 600,
         letterSpacing: 1,
-        whiteSpace: "nowrap",
+        maxWidth: "100%",
+        overflowWrap: "anywhere",
+        textAlign: "center",
       }}
     >
       {text}
@@ -523,11 +692,16 @@ export const StatCard: React.FC<{
   bare?: boolean;
 }> = ({ label, value, unit = "", appear, highlight = false, bare = false }) => {
   const { palette, look } = useStyle();
+  const totalLen = Array.from(`${String(value || "")}${String(unit || "")}`).length;
+  const valueSize = totalLen <= 4 ? 92 : totalLen <= 6 ? 70 : totalLen <= 8 ? 54 : 44;
+  const unitSize = totalLen <= 4 ? 40 : 28;
   return (
     <div
       style={{
-        flex: 1,
-        padding: "26px 22px",
+        flex: "1 1 0",
+        minWidth: 0,
+        overflow: "hidden",
+        padding: "24px 14px",
         borderRadius: look.radius,
         background: bare ? "transparent" : palette.bgSoft,
         border: bare ? "1.5px solid transparent" : `1.5px solid ${highlight ? `${palette.accent}66` : palette.line}`,
@@ -537,21 +711,32 @@ export const StatCard: React.FC<{
         textShadow: bare ? "0 2px 18px rgba(0,0,0,0.75)" : undefined,
       }}
     >
-      <div style={{ fontSize: 23, color: bare ? palette.ink : palette.inkDim, letterSpacing: look.kickerTracking }}>{label}</div>
       <div
         style={{
-          marginTop: 8,
+          fontSize: 32,
+          lineHeight: 1.3,
+          color: bare ? palette.ink : palette.inkDim,
+          letterSpacing: look.kickerTracking,
+          overflowWrap: "anywhere",
+        }}
+      >
+        {label}
+      </div>
+      <div
+        style={{
+          marginTop: 10,
           fontFamily: look.displayFont,
-          fontSize: 72,
+          fontSize: valueSize,
           fontWeight: look.titleWeight,
           color: highlight ? palette.accent : palette.ink,
           letterSpacing: -1,
           fontVariantNumeric: "tabular-nums",
-          lineHeight: 1.1,
+          lineHeight: 1.06,
+          overflowWrap: "anywhere",
         }}
       >
         {value}
-        {unit ? <span style={{ fontSize: 34, marginLeft: 6 }}>{unit}</span> : null}
+        {unit ? <span style={{ fontSize: unitSize, marginLeft: 4 }}>{unit}</span> : null}
       </div>
     </div>
   );
@@ -632,6 +817,7 @@ export const BarRow: React.FC<{
 export const Credit: React.FC<{ text: string; appear: number }> = ({ text, appear }) => {
   const { palette } = useStyle();
   const box = useSafeBox();
+  const cm = canvasMetrics(box.canvasW, box.canvasH);
   if (!text) return null;
   return (
     <div
@@ -639,7 +825,7 @@ export const Credit: React.FC<{ text: string; appear: number }> = ({ text, appea
         position: "absolute",
         left: box.left,
         right: box.right,
-        bottom: Math.max(SAFE_BOTTOM + 24, box.bottom + 24),
+        bottom: Math.max(cm.safeBottom + 24, box.bottom + 24),
         textAlign: "center",
         fontSize: 16,
         lineHeight: 1.5,
@@ -661,16 +847,24 @@ export const Body: React.FC<{ scene: SceneData; children: React.ReactNode; style
   const box = useSafeBox();
   const layout = useLayout();
   const { palette } = useStyle();
-  const { height } = useVideoConfig();
-  const geometry = sceneContentGeometry(scene, box, height);
-  const wrapStyle = scene.variant ? { width: "100%" } : bodyWrapStyle(layout.body);
+  const { width, height } = useVideoConfig();
+  const cm = canvasMetrics(width, height);
+  const geometry = sceneContentGeometry(scene, box, height, width);
+  const material = isMaterialScene(scene);
+  const hasTitleBar = !(scene.variant && NO_TITLEBAR_VARIANTS.has(String(scene.variant)));
+  const topBound = hasTitleBar ? cm.titleH + 16 : cm.titleBarTop;
+  const bottomInset = Math.max(cm.safeBottom, box.bottom);
+  const zoneHeight = Math.max(320, height - topBound - bottomInset);
+  const wrapStyle = bodyWrapStyle(layout.body, material ? "center top" : "center center");
   return (
     <div
       style={{
         position: "absolute",
         left: geometry.contentLeft,
-        top: geometry.contentTop,
+        top: material ? geometry.contentTop : topBound,
         width: geometry.contentWidth,
+        ...(material ? {} : { height: zoneHeight, justifyContent: "center" }),
+        overflow: "visible",
         zIndex: 10,
         display: "flex",
         flexDirection: "column",
@@ -682,17 +876,18 @@ export const Body: React.FC<{ scene: SceneData; children: React.ReactNode; style
       <div
         style={{
           ...wrapStyle,
+          overflowWrap: "break-word",
           display: "flex",
           flexDirection: "column",
           alignItems: "flex-start",
         }}
       >
         {scene.kicker ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 18 }}>
             <Marker active />
             <div
               style={{
-                fontSize: 22,
+                fontSize: 30,
                 letterSpacing: 4,
                 color: palette.accent,
                 fontWeight: 600,

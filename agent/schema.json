@@ -12,11 +12,31 @@
       "enum": ["voicestudio", "local3", "cosyvoice", "indextts", "kaggle", "edge"]
     },
     "voice": { "type": "string", "description": "assets/voice-ref 下的参考音频文件名" },
-    "styleId": { "type": "string", "enum": ["amber", "tech", "paper", "mono"] },
+    "styleId": { "type": "string", "enum": ["amber", "tech", "paper", "mono", "swiss", "poster", "terminal", "glass"] },
+    "stylePack": { "type": "string", "description": "可选，styles/packs/*.json 中的自定义风格包 ID（传入时覆盖 styleId）" },
+    "asrAlign": { "type": "boolean", "description": "可选，是否在时间轴阶段启用本地 Whisper/FunASR 词级对齐" },
+    "aspectRatio": {
+      "type": "string",
+      "enum": ["9:16", "3:4", "16:9", "4:3", "1:1"],
+      "description": "成片画幅比例：9:16 竖屏（默认）、3:4 竖屏、16:9 横屏、4:3 横屏、1:1 方形"
+    },
+    "photoOrientation": {
+      "type": "string",
+      "enum": ["match", "portrait", "landscape", "any"],
+      "description": "网络配图取向：match=跟随画幅（默认）、portrait=竖图优先、landscape=横图优先、any=不限"
+    },
+    "avoidTextPhotos": {
+      "type": "boolean",
+      "default": true,
+      "description": "网络搜图时自动检测并避开文字占比较高的图片（如海报/大字封面/截图）"
+    },
+    "mastheadMode": { "type": "string", "enum": ["first", "pin-title", "pin-all"], "description": "顶部系列大标题显示策略：first=仅首幕，pin-title=固定大标题到所有幕（每幕仅换副标题），pin-all=固定大标题与系列副标题" },
     "motion": { "type": "string", "enum": ["light", "standard", "strong"] },
     "gapSeconds": { "type": "number", "minimum": 0.12, "maximum": 0.6 },
     "leadIn": { "type": "number", "minimum": 0, "maximum": 0.5 },
     "tighten": { "type": "boolean" },
+    "plan": { "type": "object", "description": "可选，外部导演分镜方案（storyboard.plan.v1），提供时跳过内置 AI/规则分镜" },
+    "planFile": { "type": "string", "description": "可选，项目内外部导演分镜 JSON 文件路径，与 plan 二选一" },
     "aiBrief": { "type": "string", "maxLength": 800, "description": "给分镜模型的补充要求，会开启 AI 分镜" },
     "ai": {
       "type": "object",
@@ -41,6 +61,8 @@
     },
     "tts": { "type": "object", "description": "可选，按 provider 覆盖配音参数" },
     "resume": { "type": "boolean", "default": true },
+    "reuseVoice": { "type": "boolean", "default": true, "description": "文案未变时复用已有配音" },
+    "reuseDigitalHuman": { "type": "boolean", "default": true, "description": "文案与参考未变时复用已有数字人视频" },
     "forceStoryboard": { "type": "boolean", "default": false },
     "forceAll": { "type": "boolean", "default": false }
   },

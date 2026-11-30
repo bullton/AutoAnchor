@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { avatarRect, files, paths } from "./config.mjs";
+import { avatarRect, files, paths, video } from "./config.mjs";
+import { buildComposeAudioFilter, measureLoudnorm } from "./audio-post.mjs";
 
 for (const f of [files.silentVideo, files.voice, files.subtitlesAss]) {
   if (!fs.existsSync(f)) {
@@ -13,11 +14,15 @@ for (const f of [files.silentVideo, files.voice, files.subtitlesAss]) {
 const avatarPath = path.join(paths.output, "avatar.mp4");
 let renderedByRemotion = false;
 let overlayLayout = null;
+let canvasW = video.width;
+let canvasH = video.height;
 try {
   const props = JSON.parse(fs.readFileSync(files.slidesTimed, "utf8"));
   const layout = props?.layout;
   renderedByRemotion = layout?.mode && layout.mode !== "none" && Boolean(layout?.avatar?.src);
   if (layout) overlayLayout = layout;
+  canvasW = Number(props?.meta?.width) || video.width;
+  canvasH = Number(props?.meta?.height) || video.height;
 } catch {}
 const useAvatar = !renderedByRemotion && fs.existsSync(avatarPath);
 const assRel = path.relative(paths.root, files.subtitlesAss).replace(/\\/g, "/");
@@ -34,6 +39,8 @@ const outArgs = [
 if (useAvatar) {
   const box = avatarRect(
     overlayLayout || { avatar: { width: 0.62, x: 0.5, y: 0.8, aspect: 1.317 } },
+    canvasW,
+    canvasH,
   );
   const filter = [
     `[2:v]scale=${box.width}:${box.height}:force_original_aspect_ratio=decrease,` +
@@ -58,6 +65,23 @@ if (useAvatar) {
   );
 }
 
+const ffmpegBin = paths.ffmpeg || "ffmpeg";
+const loudnormEnabled = !process.argv.includes("--no-loudnorm") && process.env.OD_NO_LOUDNORM !== "1";
+let audioFilter = "";
+if (loudnormEnabled) {
+  const stats = measureLoudnorm(ffmpegBin, files.voice);
+  audioFilter = buildComposeAudioFilter({ enabled: true, stats });
+  if (stats) {
+    console.log(`[05] 响度检测：${stats.input_i} LUFS / TP ${stats.input_tp} dBTP → 目标 -16 LUFS（两遍线性）`);
+  } else {
+    console.log("[05] 响度规范：单遍 loudnorm (-16 LUFS / TP -1.5 dBTP)");
+  }
+}
+
+if (audioFilter) {
+  outArgs.push("-af", audioFilter);
+}
+
 outArgs.push(
   "-c:v", "libx264",
   "-preset", "medium",
@@ -75,7 +99,6 @@ outArgs.push(
 console.log("合成音轨并烧录字幕...");
 // 与 preflight 的探测保持一致：配置里指定了 ffmpeg 就用它。
 // 系统自带/Homebrew 的精简版常常没有 libass，subtitles 滤镜缺失会直接烧字幕失败。
-const ffmpegBin = paths.ffmpeg || "ffmpeg";
 const child = spawn(ffmpegBin, outArgs, { cwd: paths.root, stdio: "inherit" });
 
 child.on("exit", (code) => {

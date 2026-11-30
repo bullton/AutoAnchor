@@ -67,10 +67,26 @@ class K:
     def __init__(self, cmd):
         self.cmd = cmd
 
-    def __call__(self, *args, quiet=False, timeout=None):
+    def __call__(self, *args, quiet=False, timeout=120):
         full = self.cmd + [str(a) for a in args]
-        r = subprocess.run(full, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        try:
+            r = subprocess.run(
+                full,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            msg = f"命令超时（{timeout}s）：{' '.join(full)}"
+            if not quiet:
+                say(msg)
+            out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            err = f"{err}\n{msg}".strip()
+            return subprocess.CompletedProcess(full, returncode=124, stdout=out, stderr=err)
         if not quiet:
             for stream in (r.stdout, r.stderr):
                 text = (stream or "").strip()
@@ -146,10 +162,16 @@ def dataset_files(k, ref):
 
 def wait_marker(k, ref, marker, timeout=900):
     t0 = time.time()
+    last_hb = t0
     while time.time() - t0 < timeout:
         files = dataset_files(k, ref)
         if files and marker in files:
             return True
+        now = time.time()
+        if now - last_hb >= 60:
+            waited = int(now - t0)
+            say(f"等待数据集挂载中 {waited // 60} 分 {waited % 60} 秒 ...")
+            last_hb = now
         time.sleep(10)
     return False
 
@@ -267,7 +289,7 @@ def push_kernel(k, args, ref, user):
         hint = ""
         if "Maximum batch GPU session count" in blob:
             hint = ("\n有旧会话仍占着 GPU 名额：删掉卡住的旧版本后重试"
-                    f"（kaggle kernels delete {meta['id']}）。")
+                    f"（kaggle kernels delete -y {meta['id']}）。")
         die("推送失败" + hint + "\n" + blob.strip())
     return meta["id"]
 
@@ -276,7 +298,9 @@ QUEUED_STATUSES = {"QUEUED", "QUEUING", "PENDING"}
 
 
 def kernel_status(k, ref):
-    r = k("kernels", "status", ref, quiet=True)
+    r = k("kernels", "status", ref, quiet=True, timeout=60)
+    if r.returncode != 0:
+        return ""
     m = re.search(r'"([^"]+)"', r.stdout or "")
     return (m.group(1) if m else (r.stdout or "").strip()).rsplit(".", 1)[-1]
 
@@ -285,33 +309,48 @@ def wait_kernel(k, ref, timeout_s, queue_timeout_s=0):
     t0 = time.time()
     last = None
     queued_since = None
+    running_since = None
+    last_heartbeat = 0.0
     while time.time() - t0 < timeout_s:
         status = kernel_status(k, ref)
+        now = time.time()
+        if not status:
+            say(f"[{datetime.datetime.now():%H:%M:%S}] 状态查询异常，20 秒后重试")
+            time.sleep(20)
+            continue
         if status != last:
             say(f"[{datetime.datetime.now():%H:%M:%S}] {status}")
             last = status
         if status in QUEUED_STATUSES:
+            running_since = None
             if queued_since is None:
-                queued_since = time.time()
+                queued_since = now
                 say("排队中：等待 Kaggle 分配 GPU 会话")
             else:
-                waited = int(time.time() - queued_since)
+                waited = int(now - queued_since)
                 if queue_timeout_s > 0 and waited >= queue_timeout_s:
                     say(f"排队 {waited // 60} 分 {waited % 60} 秒仍未分配到 GPU 会话，"
                         f"超过上限 {queue_timeout_s // 60} 分钟")
                     return "QUEUE_TIMEOUT"
                 say(f"排队中 {waited // 60} 分 {waited % 60} 秒")
+        elif status in ("COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED", "CANCELED", "FAILED"):
+            return status
         else:
             queued_since = None
-        if status in ("COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED", "CANCELED", "FAILED"):
-            return status
+            if running_since is None:
+                running_since = now
+                last_heartbeat = now
+            elif now - last_heartbeat >= 60:
+                elapsed = int(now - running_since)
+                say(f"运行中 {elapsed // 60} 分 {elapsed % 60} 秒（Kaggle 状态：{status}）")
+                last_heartbeat = now
         time.sleep(20)
     return "TIMEOUT"
 
 
 def cancel_kernel_run(k, ref, wait_s=180):
     cmd = ["kernels", "cancel", ref]
-    r = k(*cmd, quiet=True)
+    r = k(*cmd, quiet=True, timeout=60)
     blob = ((r.stderr or "") + (r.stdout or "")).strip()
     if r.returncode != 0:
         lowered = blob.lower()
@@ -323,11 +362,13 @@ def cancel_kernel_run(k, ref, wait_s=180):
             say("取消排队任务失败：" + (blob.splitlines()[-1] if blob else "未知错误"))
             return False
         say("当前 Kaggle CLI 不支持 kernels cancel，改为删除 kernel 释放 GPU 会话")
-        r = k("kernels", "delete", ref, quiet=True)
+        r = k("kernels", "delete", "-y", ref, quiet=True, timeout=120)
         blob = ((r.stderr or "") + (r.stdout or "")).strip()
         if r.returncode != 0 and "not found" not in blob.lower():
             say("删除 kernel 失败：" + (blob.splitlines()[-1] if blob else "未知错误"))
             return False
+        tail = blob.splitlines()[-1] if blob else ""
+        say("已删除旧 kernel，准备重新排队" + (f"：{tail}" if tail else ""))
         return True
 
     say("已请求取消排队任务" + (f"：{blob.splitlines()[-1]}" if blob else ""))
@@ -341,6 +382,30 @@ def cancel_kernel_run(k, ref, wait_s=180):
         time.sleep(15)
     say("取消请求已发出，但任务状态尚未结束，继续重新排队")
     return True
+
+
+def format_kaggle_log(path, tail_lines=40):
+    try:
+        raw = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    stripped = raw.strip()
+    if stripped.startswith("["):
+        try:
+            entries = json.loads(stripped)
+            if isinstance(entries, list):
+                combined = "".join(
+                    str(item.get("data", ""))
+                    for item in entries
+                    if isinstance(item, dict)
+                )
+                lines = [ln for ln in combined.splitlines() if ln.strip()]
+                if lines:
+                    return lines[-tail_lines:]
+        except Exception:
+            pass
+    lines = [ln for ln in raw.splitlines() if ln.strip()]
+    return lines[-tail_lines:]
 
 
 def report(dest):
@@ -375,7 +440,7 @@ def main():
     ap.add_argument("--accel", default="NvidiaTeslaT4", help="加速器（默认 NvidiaTeslaT4 = GPU T4 x2）")
     ap.add_argument("--only", help="只跑指定变体：fullbody,closeup")
     ap.add_argument("--max-side", type=int, help="全身版长边上限（默认 1440）")
-    ap.add_argument("--crop-pct", help="半身裁切比例：宽:高:左:上（默认 37:37:23:23）")
+    ap.add_argument("--crop-pct", help="半身裁切比例：宽:高:左:上（默认留空自动按人脸定位）")
     ap.add_argument("--crop-px", help="半身裁切像素：宽:高:左:上（覆盖比例）")
     ap.add_argument("--crop-out", help="半身输出分辨率（默认 auto：高 1280）")
     ap.add_argument("--run-id", help="输出目录名（默认时间戳）")
@@ -450,16 +515,25 @@ def main():
         k("kernels", "output", kernel, "-p", dest, quiet=True)
         for name in os.listdir(dest):
             if name.endswith(".log"):
-                lines = open(os.path.join(dest, name), encoding="utf-8",
-                             errors="replace").read().splitlines()
-                say(f"--- {name} 末尾 40 行 ---")
-                say("\n".join(lines[-40:]))
+                lines = format_kaggle_log(os.path.join(dest, name), 40)
+                say(f"--- {name} 末尾 {len(lines)} 行 ---")
+                say("\n".join(lines))
         die(f"运行未成功（{status}）。文件在 {dest}", 2)
 
     say("下载成片 ...")
-    r = k("kernels", "output", kernel, "-p", dest, quiet=True)
-    if r.returncode != 0:
-        die("下载失败：" + (r.stderr or r.stdout or "").strip())
+    max_dl = 4
+    dl_wait = [5, 10, 20]
+    r = None
+    for attempt in range(1, max_dl + 1):
+        r = k("kernels", "output", kernel, "-p", dest, quiet=True)
+        if r.returncode == 0:
+            break
+        if attempt < max_dl:
+            wait = dl_wait[attempt - 1]
+            say(f"下载失败，{wait}s 后重试（第 {attempt}/{max_dl - 1} 次）...")
+            time.sleep(wait)
+    if not r or r.returncode != 0:
+        die("下载失败：" + ((r.stderr or r.stdout) if r else "").strip())
     report(dest)
     if args.json_out:
         summary_path = os.path.join(dest, "summary.json")

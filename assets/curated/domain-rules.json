@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "cities": [
+    {
+      "name": "深圳",
+      "pattern": "深圳|罗湖|福田|南山|宝安|龙岗|盐田",
+      "photoKey": "shenzhen-skyline",
+      "query": "深圳 城市天际线"
+    },
+    {
+      "name": "香港",
+      "pattern": "香港|维港|中环|港岛|九龙|新界",
+      "photoKey": "hong-kong-skyline",
+      "query": "香港 维多利亚港 天际线"
+    },
+    {
+      "name": "上海",
+      "pattern": "上海|外滩|浦东|陆家嘴",
+      "photoKey": "mainland-skyline",
+      "query": "中国 城市天际线 航拍"
+    },
+    {
+      "name": "北京",
+      "pattern": "北京|朝阳|海淀|国贸",
+      "photoKey": "mainland-skyline",
+      "query": "中国 城市天际线 航拍"
+    }
+  ],
+  "topicPhotos": [
+    {
+      "pattern": "潮汕|牛肉火锅|吊龙|匙柄|沙茶",
+      "key": "chaoshan-beef-hotpot",
+      "query": "潮汕 牛肉火锅",
+      "wikiTitle": "潮汕牛肉火锅"
+    },
+    {
+      "pattern": "生蚝|牡蛎|蒜蓉.*蚝",
+      "key": "grilled-oysters",
+      "query": "蒜蓉 烤生蚝",
+      "wikiTitle": "Oyster"
+    },
+    {
+      "pattern": "椰子鸡|椰青|文昌鸡|沙姜",
+      "key": "coconut-chicken-soup",
+      "query": "海南 椰子鸡 火锅"
+    },
+    {
+      "pattern": "乳鸽|烧鸽|鸽子",
+      "key": "roast-pigeon",
+      "query": "广式 烧乳鸽",
+      "wikiTitle": "Squab"
+    },
+    {
+      "pattern": "美食|餐厅|火锅|小吃|探店|茶餐厅|烧味",
+      "key": "food-table",
+      "query": "中国 美食 餐桌 菜肴",
+      "wikiTitle": "中国菜"
+    }
+  ],
+  "barTitles": [
+    { "pattern": "遗产承办|冻结|承办程序", "title": "遗产承办" },
+    { "pattern": "跨国|英国|美国|40%", "title": "跨境税务" },
+    { "pattern": "内地", "title": "内地税制" },
+    { "pattern": "2006|废除", "title": "政策沿革" },
+    { "pattern": "信托|保险|家族", "title": "传承工具" },
+    { "pattern": "高净值|大本营", "title": "财富枢纽" }
+  ],
+  "seriesRules": [
+    {
+      "pattern": "吃|美食|餐厅|火锅|生蚝|乳鸽|椰子鸡|探店|小吃|茶餐厅|烧味|手信",
+      "template": "{city}美食攻略",
+      "requireCity": true
+    }
+  ],
+  "photoKeyAliases": [
+    {
+      "keyPattern": "^coconut.*(chicken|pot)",
+      "key": "coconut-chicken-soup",
+      "query": "海南 椰子鸡 火锅",
+      "wikiTitle": ""
+    }
+  ],
+  "cityOverrideKeyPattern": "(food|street|market|friends|people|gathering|dinner|table)"
+}

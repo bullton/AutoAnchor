@@ -125,22 +125,26 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
   const scenes = props.scenes || [];
   const credits = creditText(props);
   const seriesTitle = String(props.meta?.seriesTitle || "").trim();
+  const mastheadMode = props.style?.mastheadMode || "first";
   const mastheadDuplicates = Boolean(seriesTitle) && scenes.some((scene) => norm(scene.title) === norm(seriesTitle));
   const frame = useCurrentFrame();
   const firstDuration = scenes[0]?.durationInFrames ?? 0;
-  const mastheadOpacity =
+  const firstOpacity =
     firstDuration > 0
       ? interpolate(frame, [Math.max(0, firstDuration - 14), firstDuration], [1, 0], {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         })
       : 0;
+  const showMasthead = Boolean(seriesTitle) && (mastheadMode !== "first" || (!mastheadDuplicates && firstOpacity > 0.01));
+  const mastheadOpacity = mastheadMode === "first" ? firstOpacity : 1;
+  const mastheadTagline = mastheadMode === "pin-title" ? "" : props.meta?.seriesTagline;
 
   return (
     <AbsoluteFill style={{ fontFamily: resolvedFont }}>
       <Background />
       <Series>
-        {scenes.map((scene: SceneData) => {
+        {scenes.map((scene: SceneData, sceneIndex: number) => {
           const isMaterial =
             scene.photoSource === "material" || /(^|\/)custom-[^/]+$/i.test(String(scene.photo || ""));
           const Renderer = resolveRenderer(scene, isMaterial);
@@ -148,8 +152,8 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
             scene.layout === "closing" ? ({ ...scene, credits } as SceneData & { credits: string }) : scene;
           return (
             <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
-              <MotionProvider motion={scene.motion}>
-                <SceneShell duration={scene.durationInFrames} transition={scene.transition}>
+              <MotionProvider motion={scene.motion} pace={scene.pace} focal={scene.focal}>
+                <SceneShell duration={scene.durationInFrames} transition={scene.transition} isFirst={sceneIndex === 0}>
                   <Renderer scene={withCredits} />
                 </SceneShell>
               </MotionProvider>
@@ -158,9 +162,9 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
         })}
       </Series>
       <AvatarLayer />
-      {seriesTitle && !mastheadDuplicates && mastheadOpacity > 0.01 ? (
+      {showMasthead ? (
         <AbsoluteFill style={{ opacity: mastheadOpacity }}>
-          <Masthead title={seriesTitle} tagline={props.meta?.seriesTagline} />
+          <Masthead title={seriesTitle} tagline={mastheadTagline} />
         </AbsoluteFill>
       ) : null}
     </AbsoluteFill>

@@ -1,10 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { files, paths, readLayout, shapeRatio, video } from "./config.mjs";
+import { files, paths, readLayout, readVideoSpec } from "./config.mjs";
 import { readMotion, resolveMotionForScene } from "./motion.mjs";
 import { fetchMissingPhotos } from "./photos.mjs";
+import { resolvePropsStyle } from "./style-packs.mjs";
+import {
+  PHOTO_EXTS,
+  alignEmphasisCues,
+  photoAspectOf,
+  resolveAvatar,
+  resolvePhoto,
+  resolveSeriesTitle,
+} from "./props-shared.mjs";
 
 const slidesFile = files.slides;
 if (!fs.existsSync(slidesFile)) {
@@ -15,7 +23,8 @@ if (!fs.existsSync(slidesFile)) {
 const payload = JSON.parse(fs.readFileSync(slidesFile, "utf8"));
 const uiFile = path.join(paths.root, "pipeline", "ui.json");
 const ui = fs.existsSync(uiFile) ? JSON.parse(fs.readFileSync(uiFile, "utf8")) : {};
-const fps = Number(video.fps) || 30;
+const spec = readVideoSpec();
+const fps = Number(spec.fps) || 30;
 const gap = Number(ui.gap ?? 0.26) || 0;
 const styleId = ui.styleId || "amber";
 const motionMode = ui.motion || "standard";
@@ -31,66 +40,19 @@ const scriptHash =
 
 const photoDir = path.join(paths.root, "assets", "photos");
 const photoOut = path.join(paths.remotion, "public", "photos");
-const photoExts = [".jpg", ".jpeg", ".png", ".webp"];
 const photoCache = new Map();
-
-function resolvePhoto(key) {
-  if (!key || key === "topic") return null;
-  for (const ext of photoExts) {
-    const src = path.join(photoDir, `${key}${ext}`);
-    if (!fs.existsSync(src)) continue;
-    fs.mkdirSync(photoOut, { recursive: true });
-    const name = `${key}${ext}`;
-    fs.copyFileSync(src, path.join(photoOut, name));
-    return `photos/${name}`;
-  }
-  return null;
-}
-
-function photoAspectOf(photo) {
-  if (!photo || photoCache.has(photo)) return photo ? photoCache.get(photo) : null;
-  let aspect = null;
-  try {
-    const file = path.join(photoOut, path.basename(photo));
-    const out = execFileSync(
-      "ffprobe",
-      ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file],
-      { encoding: "utf8", windowsHide: true },
-    ).trim();
-    const [w, h] = out.split(",").map(Number);
-    if (w > 0 && h > 0) aspect = Math.round((w / h) * 1000) / 1000;
-  } catch {
-    aspect = null;
-  }
-  photoCache.set(photo, aspect);
-  return aspect;
-}
 
 const avatarDir = path.join(paths.root, "assets", "avatar");
 const avatarOut = path.join(paths.remotion, "public", "avatar");
-const avatarExts = [".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov"];
-
-function resolveAvatar(src) {
-  if (!src) return null;
-  if (path.isAbsolute(src) && fs.existsSync(src)) return src;
-  const direct = path.join(paths.root, src);
-  if (fs.existsSync(direct)) return direct;
-  const base = path.basename(src);
-  for (const dir of [avatarDir, paths.output]) {
-    const candidate = path.join(dir, base);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  for (const ext of avatarExts) {
-    const candidate = path.join(avatarDir, `${base}${ext}`);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
 
 function previewLayout() {
   const layout = readLayout();
   if (layout.mode === "none") return layout;
-  const found = resolveAvatar(layout.avatar.src);
+  const found = resolveAvatar(layout.avatar.src, {
+    root: paths.root,
+    avatarDir,
+    outputDir: paths.output,
+  });
   if (!found) return { ...layout, mode: "none" };
   fs.mkdirSync(avatarOut, { recursive: true });
   const name = path.basename(found);
@@ -111,28 +73,22 @@ for (const scene of rawScenes) {
   const key = scene.photoKey;
   if (!key || key === "topic") continue;
   if (fetchRequests.some((item) => item.key === key)) continue;
-  const exists = photoExts.some((ext) => fs.existsSync(path.join(photoDir, `${key}${ext}`)));
+  const exists = PHOTO_EXTS.some((ext) => fs.existsSync(path.join(photoDir, `${key}${ext}`)));
   if (!exists) fetchRequests.push({ key, query: scene.photoQuery, wikiTitle: scene.wikiTitle });
 }
 if (fetchRequests.length) {
   console.log(`[01b] 预览补图：${fetchRequests.length} 张（${fetchRequests.map((item) => item.key).join(", ")}）`);
   try {
-    const result = await fetchMissingPhotos(paths.root, fetchRequests, (line) =>
-      console.log(String(line).replace(/^\[03\]/, "[01b]")),
+    const result = await fetchMissingPhotos(
+      paths.root,
+      fetchRequests,
+      (line) => console.log(String(line).replace(/^\[03\]/, "[01b]")),
+      { orientation: spec.effectiveOrientation, avoidText: spec.avoidTextPhotos },
     );
     if (result.failed.length) console.warn(`[01b] 补图失败 ${result.failed.length} 张：${result.failed.join(", ")}`);
   } catch (err) {
     console.warn(`[01b] 补图异常：${err?.message || err}`);
   }
-}
-
-function resolveSeriesTitle(meta, scenes) {
-  const title = String(meta?.seriesTitle || "").trim();
-  const first = String(scenes?.[0]?.title || "").trim();
-  if (title && first && first.startsWith(title) && Array.from(first).length > Array.from(title).length) {
-    return Array.from(first).slice(0, 18).join("");
-  }
-  return title;
 }
 
 let cursor = 0;
@@ -159,28 +115,37 @@ const scenes = rawScenes.map((scene, sceneIndex) => {
   const frame = Math.round(end * fps);
   const durationInFrames = Math.max(1, frame - prevFrame);
   prevFrame = frame;
-  const photo = resolvePhoto(scene.photoKey);
+  const photo = resolvePhoto(scene.photoKey, { photoDir, photoOut });
+  const cues = items.map((item) => ({
+    id: item.id,
+    text: item.speech,
+    at: Number((item.audioStart - start).toFixed(3)),
+    end: Number((item.audioEnd - start).toFixed(3)),
+  }));
+  const emphasisCues = alignEmphasisCues(scene, cues, end - start);
   return {
     ...scene,
     motion: resolveMotionForScene(motionConfig, sceneIndex),
     photo,
-    photoAspect: photoAspectOf(photo),
+    photoAspect: photoAspectOf(photo, { photoOut, ffprobeBin: paths.ffprobe, cache: photoCache }),
     photoFocus: scene.layout === "hero" ? "center 42%" : "center 38%",
     audioStart: Number(start.toFixed(3)),
     audioEnd: Number(end.toFixed(3)),
     durationInFrames,
-    cues: items.map((item) => ({
-      id: item.id,
-      text: item.speech,
-      at: Number((item.audioStart - start).toFixed(3)),
-      end: Number((item.audioEnd - start).toFixed(3)),
-    })),
+    emphasis: emphasisCues.map((entry) => entry.text),
+    emphasisCues,
+    cues,
   };
 });
 
 const props = {
   meta: {
     ...(payload.meta || {}),
+    width: spec.width,
+    height: spec.height,
+    fps,
+    aspectRatio: spec.aspectRatio,
+    photoOrientation: spec.photoOrientation,
     seriesTitle: resolveSeriesTitle(payload.meta, rawScenes),
     totalSeconds: Number(cursor.toFixed(3)),
     provider: "preview",
@@ -190,7 +155,12 @@ const props = {
     estimatedTiming: true,
   },
   layout,
-  style: { id: styleId, motion: motionMode },
+  style: resolvePropsStyle(styleId, {
+    motion: motionMode,
+    mastheadMode: ["first", "pin-title", "pin-all"].includes(ui.mastheadMode) ? ui.mastheadMode : "first",
+    aspectRatio: spec.aspectRatio,
+    photoOrientation: spec.photoOrientation,
+  }),
   slides: timed,
   scenes,
 };

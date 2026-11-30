@@ -1,0 +1,36 @@
+{
+  "id": "pack-editorial-jade",
+  "name": "翡翠专刊",
+  "palette": {
+    "bg": "#0A1714",
+    "bgSoft": "#11241F",
+    "ink": "#F2EFE7",
+    "inkDim": "rgba(242, 239, 231, 0.66)",
+    "inkFaint": "rgba(242, 239, 231, 0.36)",
+    "accent": "#34D399",
+    "accentSoft": "rgba(52, 211, 153, 0.16)",
+    "line": "rgba(242, 239, 231, 0.16)"
+  },
+  "look": {
+    "displayFont": "serif",
+    "titleWeight": 700,
+    "titleTracking": 1,
+    "titleAlign": "left",
+    "marker": "bar",
+    "rule": "hairline",
+    "radius": 4,
+    "pattern": "lines",
+    "cta": "pill"
+  },
+  "motion": {
+    "enter": "rise",
+    "exit": "fade",
+    "title": "mask",
+    "body": "stagger",
+    "accent": "sweep",
+    "pace": "steady",
+    "intensity": 1
+  },
+  "signature": ["衬线标题", "翡翠细线边框"],
+  "notes": "适合商业人物、深度观察与文化专刊类口播。"
+}

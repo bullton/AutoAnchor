@@ -32,6 +32,61 @@ export const video = {
   fps: 30,
 };
 
+export const ASPECT_PRESETS = {
+  "9:16": { id: "9:16", label: "9:16 竖屏", width: 1080, height: 1920, orientation: "portrait" },
+  "3:4": { id: "3:4", label: "3:4 竖屏", width: 1080, height: 1440, orientation: "portrait" },
+  "16:9": { id: "16:9", label: "16:9 横屏", width: 1920, height: 1080, orientation: "landscape" },
+  "4:3": { id: "4:3", label: "4:3 横屏", width: 1440, height: 1080, orientation: "landscape" },
+  "1:1": { id: "1:1", label: "1:1 方形", width: 1080, height: 1080, orientation: "square" },
+};
+
+export const ASPECT_RATIOS = Object.keys(ASPECT_PRESETS);
+export const PHOTO_ORIENTATIONS = ["match", "portrait", "landscape", "any"];
+
+export function resolveVideoSpec(aspectRatio = "9:16") {
+  const key = Object.prototype.hasOwnProperty.call(ASPECT_PRESETS, String(aspectRatio || ""))
+    ? String(aspectRatio)
+    : "9:16";
+  const preset = ASPECT_PRESETS[key];
+  return {
+    aspectRatio: preset.id,
+    width: preset.width,
+    height: preset.height,
+    fps: video.fps,
+    orientation: preset.orientation,
+  };
+}
+
+export function resolvePhotoOrientation(photoOrientation = "match", aspectRatio = "9:16") {
+  const raw = String(photoOrientation || "match");
+  const mode = PHOTO_ORIENTATIONS.includes(raw) ? raw : "match";
+  if (mode === "portrait" || mode === "landscape" || mode === "any") return mode;
+  const spec = resolveVideoSpec(aspectRatio);
+  if (spec.orientation === "portrait") return "portrait";
+  if (spec.orientation === "landscape") return "landscape";
+  return "any";
+}
+
+export function readVideoSpec() {
+  const uiFile = path.join(ROOT, "pipeline", "ui.json");
+  let ui = {};
+  if (fs.existsSync(uiFile)) {
+    try {
+      ui = JSON.parse(fs.readFileSync(uiFile, "utf8").replace(/^\uFEFF/, ""));
+    } catch {}
+  }
+  const spec = resolveVideoSpec(ui?.aspectRatio);
+  const photoOrientation = PHOTO_ORIENTATIONS.includes(String(ui?.photoOrientation || ""))
+    ? String(ui.photoOrientation)
+    : "match";
+  return {
+    ...spec,
+    photoOrientation,
+    effectiveOrientation: resolvePhotoOrientation(photoOrientation, spec.aspectRatio),
+    avoidTextPhotos: ui?.avoidTextPhotos !== false,
+  };
+}
+
 const AVATAR_MODES = new Set(["none", "image", "video"]);
 const AVATAR_SHAPES = new Set(["rounded", "circle", "ellipse", "square", "diamond", "hexagon"]);
 const AVATAR_FITS = new Set(["contain", "cover"]);
@@ -61,6 +116,8 @@ export function normalizeLayout(raw = {}) {
       ? "video"
       : "none";
   const a = raw.avatar && typeof raw.avatar === "object" ? raw.avatar : {};
+  const m = raw.masthead && typeof raw.masthead === "object" ? raw.masthead : {};
+  const t = raw.titleBar && typeof raw.titleBar === "object" ? raw.titleBar : {};
   const b = raw.body && typeof raw.body === "object" ? raw.body : {};
   const s = raw.subtitle && typeof raw.subtitle === "object" ? raw.subtitle : {};
   const width = clamp(a.width, 0.1, 1, legacyBottom ? 0.62 : 0.34);
@@ -82,6 +139,16 @@ export function normalizeLayout(raw = {}) {
     },
     avoid: raw.avoid !== false,
     gap: clamp(raw.gap, 0, 160, 24),
+    masthead: {
+      scale: Math.round(clamp(m.scale, 0.5, 1.8, 1) * 100) / 100,
+      offsetX: Math.round(clamp(m.offsetX, -320, 320, 0)),
+      offsetY: Math.round(clamp(m.offsetY, -120, 480, 0)),
+    },
+    titleBar: {
+      scale: Math.round(clamp(t.scale, 0.5, 1.8, 1) * 100) / 100,
+      offsetX: Math.round(clamp(t.offsetX, -320, 320, 0)),
+      offsetY: Math.round(clamp(t.offsetY, -280, 360, 0)),
+    },
     body: {
       scale: Math.round(clamp(b.scale, 0.5, 2, 1) * 100) / 100,
       offsetX: Math.round(clamp(b.offsetX, -540, 540, 0)),
@@ -94,6 +161,7 @@ export function normalizeLayout(raw = {}) {
       offsetX: Math.round(clamp(s.offsetX, -300, 300, 0)),
       offsetY: Math.round(clamp(s.offsetY, -360, 360, 0)),
       fontSize: Math.round(clamp(s.fontSize, 34, 80, 54)),
+      font: typeof s.font === "string" ? s.font.replace(/[,\r\n]/g, "").trim().slice(0, 80) : "",
     },
   };
 }
@@ -132,4 +200,6 @@ export const files = {
   subtitlesSrt: path.join(paths.output, "subtitles.srt"),
   silentVideo: path.join(paths.output, "slides.mp4"),
   finalVideo: path.join(paths.output, "final.mp4"),
+  qaReport: path.join(paths.output, "qa-report.json"),
+  qaContactSheet: path.join(paths.output, "qa-contact-sheet.jpg"),
 };

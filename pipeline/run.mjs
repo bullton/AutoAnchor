@@ -33,6 +33,9 @@ work.push(
   { name: "渲染动画", cmd: process.execPath, args: ["pipeline/04_render.mjs"] },
   { name: "合成成片", cmd: process.execPath, args: ["pipeline/05_compose.mjs"] },
 );
+if (!process.argv.includes("--no-qa")) {
+  work.push({ name: "自动质检", cmd: process.execPath, args: ["pipeline/06_qa.mjs"] });
+}
 const steps = work.map((step, index) => ({ ...step, name: `${index + 1}/${work.length} ${step.name}` }));
 
 function runStep(step) {

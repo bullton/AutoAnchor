@@ -1,6 +1,6 @@
 import { useVideoConfig } from "remotion";
 import { shapeAspect, useLayout, type LayoutConfig } from "../components/LayoutContext";
-import { SAFE_BOTTOM, SIDE } from "./tokens";
+import { canvasMetrics } from "./tokens";
 
 export interface Rect {
   left: number;
@@ -19,6 +19,8 @@ export interface SafeBox {
   height: number;
   scale: number;
   rect: Rect;
+  canvasW: number;
+  canvasH: number;
 }
 
 export const AVATAR_W = 1080;
@@ -33,8 +35,9 @@ export const computeSafeBox = (layout: LayoutConfig, canvasW: number, canvasH: n
   const cy = Math.min(canvasH, Math.max(0, (Number(avatar?.y) || 0.76) * canvasH));
   const rect: Rect = { left: cx - width / 2, top: cy - height / 2, width, height };
 
-  const box = { left: SIDE, right: SIDE, top: 0, bottom: SAFE_BOTTOM };
-  let contentBottom = SAFE_BOTTOM;
+  const m = canvasMetrics(canvasW, canvasH);
+  const box = { left: m.side, right: m.side, top: 0, bottom: m.safeBottom };
+  let contentBottom = m.safeBottom;
 
   if (hasAvatar && layout.avoid !== false) {
     const gap = Math.max(0, Number(layout.gap) || 0);
@@ -44,7 +47,7 @@ export const computeSafeBox = (layout: LayoutConfig, canvasW: number, canvasH: n
     if (sideBySide) {
       if (cx <= canvasW * 0.46) box.left = Math.max(box.left, rect.left + width + gap);
       else box.right = Math.max(box.right, canvasW - rect.left + gap);
-      contentBottom = Math.max(SAFE_BOTTOM, Math.round(canvasH - rect.top + gap));
+      contentBottom = Math.max(m.safeBottom, Math.round(canvasH - rect.top + gap));
     } else {
       if (cy <= canvasH * 0.5) box.top = Math.max(box.top, rect.top + height + gap);
       else box.bottom = Math.max(box.bottom, canvasH - rect.top + gap);
@@ -57,9 +60,9 @@ export const computeSafeBox = (layout: LayoutConfig, canvasW: number, canvasH: n
 
   const usableW = Math.max(240, canvasW - box.left - box.right);
   const usableH = Math.max(240, canvasH - box.top - box.bottom);
-  const scale = Math.min(1, Math.max(0.72, usableW / Math.max(1, canvasW - SIDE * 2)));
+  const scale = Math.min(1, Math.max(0.72, usableW / Math.max(1, canvasW - m.side * 2)));
 
-  return { ...box, contentBottom, width: usableW, height: usableH, scale, rect };
+  return { ...box, contentBottom, width: usableW, height: usableH, scale, rect, canvasW, canvasH };
 };
 
 export const useSafeBox = (): SafeBox => {

@@ -24,6 +24,15 @@ export interface AvatarConfig {
   borderColor: string;
 }
 
+export interface TitleTransformConfig {
+  /** 标题字号缩放比例 */
+  scale: number;
+  /** 标题水平偏移（px） */
+  offsetX: number;
+  /** 标题垂直偏移（px） */
+  offsetY: number;
+}
+
 export interface BodyConfig {
   /** 正文字号缩放比例 */
   scale: number;
@@ -38,6 +47,10 @@ export interface BodyConfig {
 export interface LayoutConfig {
   mode: AvatarMode;
   avatar: AvatarConfig;
+  /** 顶部主标题（正标）大小与位置微调 */
+  masthead?: TitleTransformConfig;
+  /** 副标题/幕标题（副标）大小与位置微调 */
+  titleBar?: TitleTransformConfig;
   /** 正文排版微调 */
   body: BodyConfig;
   /** 文字、图片、字幕是否避让头像占位 */
@@ -76,6 +89,16 @@ export const defaultLayout: LayoutConfig = {
   },
   avoid: true,
   gap: 24,
+  masthead: {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  },
+  titleBar: {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  },
   body: {
     scale: 1,
     offsetX: 0,
@@ -88,14 +111,19 @@ export const LayoutContext = createContext<LayoutConfig>(defaultLayout);
 
 export const useLayout = () => useContext(LayoutContext);
 
-export const bodyWrapStyle = (body?: Partial<BodyConfig>): CSSProperties => {
+export const bodyWrapStyle = (
+  body?: Partial<BodyConfig>,
+  origin: "center top" | "center center" = "center top",
+): CSSProperties => {
   const scale = Math.min(2, Math.max(0.5, Number(body?.scale) || 1));
   const offsetX = Math.min(540, Math.max(-540, Number(body?.offsetX) || 0));
   const offsetY = Math.min(960, Math.max(-960, Number(body?.offsetY) || 0));
   const width = Math.min(120, Math.max(40, Number(body?.width) || 100));
   return {
     width: `${width}%`,
+    maxWidth: "100%",
+    boxSizing: "border-box",
     transform: `translate(${offsetX}px, ${offsetY}px) scale(${scale})`,
-    transformOrigin: "center top",
+    transformOrigin: origin,
   };
 };

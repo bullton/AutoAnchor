@@ -37,6 +37,16 @@ const DEFAULT_LAYOUT = {
   },
   avoid: true,
   gap: 24,
+  masthead: {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  },
+  titleBar: {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  },
   body: {
     scale: 1,
     offsetX: 0,
@@ -65,13 +75,27 @@ function shapeAspect(shape, naturalAspect = 0.75) {
   return 1;
 }
 
+const AVATAR_IMAGE_RE = /\.(png|jpe?g|webp)(\?|$)/i;
+const AVATAR_VIDEO_RE = /\.(mp4|webm|mov|mkv|m4v|avi)(\?|$)/i;
+const isAvatarImageSrc = (src) => AVATAR_IMAGE_RE.test(String(src || "").trim());
+const isAvatarVideoSrc = (src) => AVATAR_VIDEO_RE.test(String(src || "").trim());
+const avatarKindOf = (item) =>
+  item?.kind === "video" || item?.kind === "image"
+    ? item.kind
+    : isAvatarVideoSrc(item?.src || item?.name)
+      ? "video"
+      : "image";
+const avatarsForMode = (mode) =>
+  (state.avatars || []).filter((item) => avatarKindOf(item) === (mode === "video" ? "video" : "image"));
+
 function normalizeDigitalHuman(raw) {
   const value = raw && typeof raw === "object" ? raw : {};
+  const rawRef = typeof value.reference === "string" ? value.reference.trim() : "";
   return {
     ...DEFAULT_DIGITAL_HUMAN,
     ...value,
     enabled: value.enabled === true,
-    reference: typeof value.reference === "string" ? value.reference.slice(0, 400) : "",
+    reference: isAvatarVideoSrc(rawRef) ? rawRef.slice(0, 400) : "",
     variant: ["closeup", "fullbody", "auto"].includes(value.variant) ? value.variant : "closeup",
     maxSide: Math.round(clampNumber(value.maxSide, 480, 2160, 1440)),
     timeoutMin: Math.round(clampNumber(value.timeoutMin, 10, 360, 120)),
@@ -82,6 +106,8 @@ function normalizeDigitalHuman(raw) {
 function normalizeLayout(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const a = src.avatar && typeof src.avatar === "object" ? src.avatar : {};
+  const m = src.masthead && typeof src.masthead === "object" ? src.masthead : {};
+  const t = src.titleBar && typeof src.titleBar === "object" ? src.titleBar : {};
   const b = src.body && typeof src.body === "object" ? src.body : {};
   const s = src.subtitle && typeof src.subtitle === "object" ? src.subtitle : {};
   const mode = LAYOUT_MODES[src.mode] ? src.mode : "none";
@@ -102,6 +128,16 @@ function normalizeLayout(raw) {
     },
     avoid: src.avoid !== false,
     gap: clampNumber(src.gap, 0, 160, 24),
+    masthead: {
+      scale: Math.round(clampNumber(m.scale, 0.5, 1.8, 1) * 100) / 100,
+      offsetX: Math.round(clampNumber(m.offsetX, -320, 320, 0)),
+      offsetY: Math.round(clampNumber(m.offsetY, -120, 480, 0)),
+    },
+    titleBar: {
+      scale: Math.round(clampNumber(t.scale, 0.5, 1.8, 1) * 100) / 100,
+      offsetX: Math.round(clampNumber(t.offsetX, -320, 320, 0)),
+      offsetY: Math.round(clampNumber(t.offsetY, -280, 360, 0)),
+    },
     body: {
       scale: Math.round(clampNumber(b.scale, 0.5, 2, 1) * 100) / 100,
       offsetX: Math.round(clampNumber(b.offsetX, -540, 540, 0)),
@@ -120,6 +156,7 @@ function normalizeLayout(raw) {
 
 /** 与 Remotion useSafeBox 保持一致的安全区计算（预览用） */
 function computeSafeBox(layout, canvasW, canvasH) {
+  const cm = previewCanvasMetrics(canvasW, canvasH);
   const avatar = layout.avatar;
   const hasAvatar = layout.mode !== "none" && Boolean(avatar.src);
   const width = Math.max(0, Math.min(canvasW, avatar.width * canvasW));
@@ -127,7 +164,7 @@ function computeSafeBox(layout, canvasW, canvasH) {
   const cx = Math.min(canvasW, Math.max(0, avatar.x * canvasW));
   const cy = Math.min(canvasH, Math.max(0, avatar.y * canvasH));
   const rect = { left: cx - width / 2, top: cy - height / 2, width, height };
-  const box = { left: 66, right: 66, top: 0, bottom: 380 };
+  const box = { left: cm.side, right: cm.side, top: 0, bottom: cm.safeBottom };
   if (hasAvatar && layout.avoid !== false) {
     const gap = layout.gap || 0;
     const offCenter = cx <= canvasW * 0.46 || cx >= canvasW * 0.54;
@@ -161,6 +198,7 @@ const STAGES = [
   { id: 4, name: "时间轴与字幕", sub: "对齐与字幕" },
   { id: 5, name: "渲染画面", sub: "Remotion 合成" },
   { id: 6, name: "合成成片", sub: "封装 H.264" },
+  { id: 7, name: "自动质检", sub: "音画与响度" },
 ];
 
 const STAGE_NAMES = Object.fromEntries(STAGES.map((s) => [s.id, s.name]));
@@ -245,7 +283,7 @@ const PROVIDERS = {
       ];
       if (single) {
         fields.push(
-          { t: "range", k: "chunkChars", label: "切块字数", v: c.chunkChars ?? 150, min: 80, max: 200, step: 10, fmt: (v) => Math.round(v) + " 字" },
+          { t: "range", k: "chunkChars", label: "切块字数", v: Math.min(130, Math.max(60, Number(c.chunkChars) || 100)), min: 60, max: 130, step: 10, fmt: (v) => Math.round(v) + " 字" },
           { t: "range", k: "pagePauseSeconds", label: "翻页停顿", v: c.pagePauseSeconds ?? 0.45, min: 0, max: 1.2, step: 0.05, fmt: (v) => v.toFixed(2) + " 秒" },
         );
       } else {
@@ -489,7 +527,11 @@ const state = {
     edge: {},
     ui: {
       styleId: "amber",
+      mastheadMode: "first",
       motion: "standard",
+      aspectRatio: "9:16",
+      photoOrientation: "match",
+      avoidTextPhotos: true,
       layout: { ...DEFAULT_LAYOUT, avatar: { ...DEFAULT_LAYOUT.avatar } },
       digitalHuman: { ...DEFAULT_DIGITAL_HUMAN },
       gap: 0.26,
@@ -502,9 +544,12 @@ const state = {
   series: { title: "", tagline: "" },
   voices: [],
   avatars: [],
+  lastAvatarImage: "",
+  lastAvatarVideo: "",
   materials: { items: [], chapters: [], hash: "" },
   inputMaterialId: "",
   layoutPresets: [],
+  stylePacks: [],
   avatarBusy: false,
   materialBusy: false,
   voiceUploadFromInput: false,
@@ -513,6 +558,7 @@ const state = {
   plan: null,
   runPlan: null,
   savedScript: "",
+  seriesScriptText: "",
   autoPrep: (() => {
     try {
       return localStorage.getItem("od-auto-prep") !== "off";
@@ -527,6 +573,9 @@ const state = {
   motionBusy: false,
   motionScope: "scene",
   motionSceneIndex: 0,
+  promptRules: { global: "", storyboard: "", motion: "", updatedAt: 0 },
+  promptRuleTab: "global",
+  promptRulesDirty: false,
   layoutSceneId: "",
   previewSceneId: (() => {
     try {
@@ -536,6 +585,7 @@ const state = {
     }
   })(),
   previewDraft: null,
+  stillPreview: null,
   networkPicker: null,
   networkBusy: "",
   env: [],
@@ -623,8 +673,49 @@ function providerLabel(id) {
   return PROVIDERS[id]?.label || id || "—";
 }
 
+function styleEntryFromPack(pack) {
+  if (!pack || !pack.id) return null;
+  const p = pack.palette || {};
+  const l = pack.look || {};
+  const font = p.font || l.displayFont || SANS_FONT;
+  return {
+    id: pack.id,
+    name: pack.name || pack.id,
+    code: String(pack.id).toUpperCase().replace(/^PACK-/, "").slice(0, 12),
+    bg: p.bg || "#0E1116",
+    bgSoft: p.bgSoft || "#161B23",
+    ink: p.ink || "#F5F1EA",
+    dim: p.inkDim || "rgba(245, 241, 234, 0.62)",
+    inkFaint: p.inkFaint || "rgba(245, 241, 234, 0.34)",
+    accent: p.accent || "#E8A33D",
+    accentSoft: p.accentSoft || "rgba(232, 163, 61, 0.16)",
+    line: p.line || "rgba(245, 241, 234, 0.16)",
+    font,
+    custom: true,
+    look: {
+      display: l.displayFont || font,
+      weight: Number(l.titleWeight) || 800,
+      track: Number(l.titleTracking) || 0,
+      upper: l.titleTransform === "uppercase",
+      marker: l.marker || "bar",
+      pattern: l.pattern || "none",
+      radius: Number(l.radius) || 0,
+      align: l.titleAlign || "left",
+    },
+  };
+}
+
+function allStyles() {
+  const merged = { ...STYLES };
+  for (const pack of state.stylePacks || []) {
+    const entry = styleEntryFromPack(pack);
+    if (entry && !merged[entry.id]) merged[entry.id] = entry;
+  }
+  return merged;
+}
+
 function styleName(id) {
-  return STYLES[id]?.name || id || "—";
+  return allStyles()[id]?.name || id || "—";
 }
 
 function previewTextUnits(text) {
@@ -654,17 +745,99 @@ function previewSplitTitle(chars) {
   return window.OdTitleBreak.splitTitleIndex(chars.join(""));
 }
 
-function previewTitleLines(text, usable, maxSize, minSize) {
-  const chars = Array.from(String(text || "").trim());
-  if (!chars.length) return null;
-  const lines = typeof window !== "undefined" && window.OdTitleBreak
-    ? window.OdTitleBreak.splitTitleLines(chars.join(""))
-    : [chars.join("")];
+function previewTitleLines(text, usable, maxSize, minSize, opts = {}) {
+  const clean = String(text || "").replace(/\r\n?/g, "\n").trim();
+  if (!clean) return null;
+  if (typeof window !== "undefined" && window.OdTitleBreak?.fitTitleBlock) {
+    return window.OdTitleBreak.fitTitleBlock(clean, {
+      width: usable,
+      maxSize,
+      minSize,
+      hardMinSize: opts.hardMinSize ?? Math.max(16, Math.round(minSize * 0.75)),
+      maxHeight: opts.maxHeight ?? 0,
+      lineHeight: opts.lineHeight ?? 1.2,
+      letterSpacing: opts.letterSpacing ?? 0,
+      maxLines: opts.maxLines ?? 3,
+      preferSingleMaxUnits: opts.preferSingleMaxUnits ?? 10,
+      maxUnitsPerLine: opts.maxUnitsPerLine ?? 14,
+    });
+  }
+  const lines = clean.split("\n").map((s) => s.trim()).filter(Boolean);
   const unitOf = typeof window !== "undefined" && window.OdTitleBreak ? window.OdTitleBreak.textUnits : previewTextUnits;
-  const maxChars = Math.max(...lines.map((line) => Array.from(line).length));
-  const maxUnits = Math.max(...lines.map((line) => unitOf(line)));
-  const size = Math.max(minSize, Math.min(maxSize, Math.floor((usable - maxChars) / (maxUnits * 1.03))));
+  const maxUnits = Math.max(1, ...lines.map((line) => unitOf(line)));
+  const size = Math.max(18, Math.min(maxSize, Math.floor(usable / (maxUnits * 1.08))));
   return { lines, size };
+}
+
+function normalizeScriptCmp(text) {
+  return String(text || "").replace(/^\uFEFF/, "").replace(/\s+/g, "");
+}
+
+function scriptBigramSimilarity(a, b) {
+  if (!a || !b) return a === b ? 1 : 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const gramsA = new Set();
+  for (let i = 0; i < a.length - 1; i += 1) gramsA.add(a.slice(i, i + 2));
+  const gramsB = new Set();
+  for (let i = 0; i < b.length - 1; i += 1) gramsB.add(b.slice(i, i + 2));
+  let inter = 0;
+  for (const g of gramsA) {
+    if (gramsB.has(g)) inter += 1;
+  }
+  const union = gramsA.size + gramsB.size - inter;
+  return union ? inter / union : 0;
+}
+
+function clearSeriesFields({ silent = false } = {}) {
+  state.series = { title: "", tagline: "", autoTitle: true, autoTagline: true };
+  state.seriesScriptText = state.script;
+  const titleEl = $("#seriesTitle");
+  const taglineEl = $("#seriesTagline");
+  if (titleEl && titleEl.value) titleEl.value = "";
+  if (taglineEl && taglineEl.value) taglineEl.value = "";
+  updateSeriesCounters();
+  if (!silent) scheduleSeriesPreview();
+}
+
+function handleScriptChanged(nextScript, { forceClearSeries = false } = {}) {
+  state.script = String(nextScript ?? "");
+  const hasTitle = Boolean(String(state.series?.title || "").trim());
+  const hasTagline = Boolean(String(state.series?.tagline || "").trim());
+  if (hasTitle || hasTagline) {
+    if (forceClearSeries) {
+      clearSeriesFields({ silent: true });
+    } else {
+      const baseNorm = normalizeScriptCmp(state.seriesScriptText || state.savedScript);
+      const nextNorm = normalizeScriptCmp(state.script);
+      if (!nextNorm) {
+        clearSeriesFields({ silent: true });
+      } else if (baseNorm && nextNorm !== baseNorm) {
+        const sim = scriptBigramSimilarity(baseNorm, nextNorm);
+        if (sim < 0.55) {
+          clearSeriesFields({ silent: true });
+        } else if (sim < 0.85 && (state.series?.autoTitle || state.series?.autoTagline)) {
+          if (state.series.autoTitle) {
+            state.series.title = "";
+            const titleEl = $("#seriesTitle");
+            if (titleEl) titleEl.value = "";
+          }
+          if (state.series.autoTagline) {
+            state.series.tagline = "";
+            const taglineEl = $("#seriesTagline");
+            if (taglineEl) taglineEl.value = "";
+          }
+          state.seriesScriptText = state.script;
+          updateSeriesCounters();
+        }
+      }
+    }
+  } else {
+    state.seriesScriptText = state.script;
+  }
+  renderScriptStats();
+  scheduleSeriesPreview();
+  markDirty();
 }
 
 function previewSeriesCopy() {
@@ -676,40 +849,68 @@ function previewSeriesCopy() {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const strip = (value) => String(value || "").replace(/[。！？!?；;，,、：:\s]+$/u, "").trim();
-  const rawTitle = strip(state.series?.title || meta.seriesTitle || story.seriesTitle);
-  const firstTitle = strip(first.title || first.barTitle);
+  const stripMultiline = (value) =>
+    String(value || "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((row) => row.replace(/[。！？!?；;，,、：:\s]+$/u, "").trim())
+      .filter(Boolean)
+      .join("\n");
+  const scriptUnsavedChanged = normalizeScriptCmp(state.script) !== normalizeScriptCmp(state.savedScript);
+  const allowStoryFallback = !scriptUnsavedChanged && !story.stale;
+  const rawTitle = stripMultiline(
+    state.series?.title || (allowStoryFallback ? meta.seriesTitle || story.seriesTitle : ""),
+  );
+  const firstTitle = allowStoryFallback ? stripMultiline(first.title || first.barTitle) : "";
   let title = rawTitle;
-  if (!state.series?.title && firstTitle && rawTitle) {
+  if (!state.series?.title && firstTitle && rawTitle && !rawTitle.includes("\n") && !firstTitle.includes("\n")) {
     const rawChars = Array.from(rawTitle);
     const firstChars = Array.from(firstTitle);
     if (firstChars.length > rawChars.length && firstChars.slice(0, rawChars.length).join("") === rawTitle) {
       title = firstChars.slice(0, 18).join("");
     }
   }
-  if (!title) title = Array.from(strip(lines[0])).slice(0, 18).join("");
-  const tagline = strip(state.series?.tagline || meta.seriesTagline || story.seriesTagline) || strip(lines[1] || "");
-  const kicker = strip(
-    (first.chapter && first.chapter !== "未分章" ? first.chapter : "") || first.kicker || first.barTitle,
-  );
-  return { title, tagline, kicker, sceneTitle: strip(first.title || first.barTitle) };
+  if (!title) title = Array.from(stripMultiline(lines[0])).slice(0, 18).join("");
+  const tagline =
+    stripMultiline(
+      state.series?.tagline || (allowStoryFallback ? meta.seriesTagline || story.seriesTagline : ""),
+    ) || stripMultiline(lines[1] || "");
+  const kicker = allowStoryFallback
+    ? stripMultiline(
+        (first.chapter && first.chapter !== "未分章" ? first.chapter : "") || first.kicker || first.barTitle,
+      ).split("\n")[0] || ""
+    : "";
+  return { title, tagline, kicker, sceneTitle: firstTitle };
 }
 
 function updateSeriesCounters() {
   const title = $("#seriesTitleCount");
-  if (title) title.textContent = `${Array.from(String(state.series?.title || "")).length}/18`;
+  if (title) title.textContent = `${Array.from(String(state.series?.title || "")).length}/40`;
   const tagline = $("#seriesTaglineCount");
-  if (tagline) tagline.textContent = `${Array.from(String(state.series?.tagline || "")).length}/28`;
+  if (tagline) tagline.textContent = `${Array.from(String(state.series?.tagline || "")).length}/80`;
 }
 
 let seriesPreviewTimer = 0;
 function scheduleSeriesPreview() {
   updateSeriesCounters();
   window.clearTimeout(seriesPreviewTimer);
-  seriesPreviewTimer = window.setTimeout(() => renderStyleGrid(), 220);
+  seriesPreviewTimer = window.setTimeout(() => {
+    renderStyleGrid();
+    schedulePreviewRefresh();
+  }, 220);
 }
 
 function currentUi() {
+  if (!["first", "pin-title", "pin-all"].includes(state.config.ui?.mastheadMode)) {
+    state.config.ui.mastheadMode = "first";
+  }
+  if (!ASPECT_PRESETS[state.config.ui?.aspectRatio]) {
+    state.config.ui.aspectRatio = "9:16";
+  }
+  if (!["match", "portrait", "landscape", "any"].includes(state.config.ui?.photoOrientation)) {
+    state.config.ui.photoOrientation = "match";
+  }
+  state.config.ui.avoidTextPhotos = state.config.ui?.avoidTextPhotos !== false;
   return state.config.ui;
 }
 
@@ -723,6 +924,53 @@ function uiLayout() {
 function uiDigitalHuman() {
   state.config.ui.digitalHuman = normalizeDigitalHuman(state.config.ui.digitalHuman);
   return state.config.ui.digitalHuman;
+}
+
+function setAvatarMode(mode, { silent = false } = {}) {
+  const nextMode = ["none", "image", "video"].includes(mode) ? mode : "none";
+  const layout = uiLayout();
+  const dh = uiDigitalHuman();
+  if (isAvatarImageSrc(layout.avatar.src)) state.lastAvatarImage = layout.avatar.src;
+  if (isAvatarVideoSrc(layout.avatar.src)) state.lastAvatarVideo = layout.avatar.src;
+  if (isAvatarVideoSrc(dh.reference)) state.lastAvatarVideo = dh.reference;
+
+  layout.mode = nextMode;
+  if (nextMode === "none") {
+    if (dh.enabled) {
+      dh.enabled = false;
+      if (!silent) toast("已关闭 Kaggle 数字人：当前不使用头像与数字人", "warn");
+    }
+  } else if (nextMode === "image") {
+    if (dh.enabled) {
+      dh.enabled = false;
+      if (!silent) toast("已关闭 Kaggle 数字人：头像模式仅使用图片", "warn");
+    }
+    if (!isAvatarImageSrc(layout.avatar.src)) {
+      const imgs = avatarsForMode("image");
+      const fallbackImg = imgs.find((item) => item.src === state.lastAvatarImage)?.src || imgs[0]?.src || "";
+      layout.avatar.src = fallbackImg;
+      if (fallbackImg) void probeAvatarAspect(fallbackImg);
+    }
+  } else if (nextMode === "video") {
+    if (!isAvatarVideoSrc(layout.avatar.src)) {
+      const vids = avatarsForMode("video");
+      const fallbackVid =
+        vids.find((item) => item.src === dh.reference)?.src ||
+        vids.find((item) => item.src === state.lastAvatarVideo)?.src ||
+        vids[0]?.src ||
+        "";
+      layout.avatar.src = fallbackVid;
+    }
+    if (isAvatarVideoSrc(layout.avatar.src)) {
+      dh.reference = layout.avatar.src;
+      void probeAvatarAspect(layout.avatar.src);
+    } else {
+      dh.reference = "";
+    }
+  }
+
+  renderLayoutPanel();
+  if (!silent) markDirty();
 }
 
 function markDirty() {
@@ -1105,6 +1353,7 @@ function renderLayoutPanel() {
   $("#layoutModeTag").textContent = LAYOUT_MODES[layout.mode] || "纯文案";
   $$("#modeSeg button").forEach((btn) => btn.classList.toggle("active", btn.dataset.mode === layout.mode));
   $("#avatarFields").classList.toggle("hidden", layout.mode === "none");
+  $("#dhBlock")?.classList.toggle("hidden", layout.mode !== "video");
   renderAvatarOptions();
   renderLayoutPresets();
   syncLayoutControls();
@@ -1114,18 +1363,18 @@ function renderLayoutPanel() {
 function renderDigitalHumanControls() {
   const dh = uiDigitalHuman();
   const layout = uiLayout();
-  const reference = dh.reference || (layout.mode === "video" ? layout.avatar.src : "");
-  const item = (state.avatars || []).find((avatar) => avatar.src === reference);
-  const isVideo = /\.(mp4|webm|mov|mkv|m4v|avi)$/i.test(reference);
-  $("#dhEnabled").checked = dh.enabled;
+  const rawRef = dh.reference || (layout.mode === "video" ? layout.avatar.src : "");
+  const reference = isAvatarVideoSrc(rawRef) ? rawRef : "";
+  const item = avatarsForMode("video").find((avatar) => avatar.src === reference);
+  $("#dhEnabled").checked = layout.mode === "video" && dh.enabled;
   $("#dhVariant").value = dh.variant;
   $("#dhTimeout").value = String(dh.timeoutMin);
   $("#dhFields").classList.toggle("disabled", !dh.enabled);
   const hint = $("#dhHint");
-  if (!reference) {
-    hint.textContent = "尚未选择参考素材。先在“创作输入”里选择数字人参考视频，再开启生成。";
-  } else if (!isVideo) {
-    hint.textContent = `当前参考 ${item?.name || reference.split("/").pop()} 是图片。Kaggle 对口型需要视频素材，请改用视频。`;
+  if (layout.mode !== "video") {
+    hint.textContent = "切换为「动画+数字人」模式并选择视频后可开启。";
+  } else if (!reference) {
+    hint.textContent = "尚未选择数字人视频。请先在下方或“创作”页上传/选择视频素材，再开启生成。";
   } else {
     hint.textContent = `参考视频：${item?.name || reference.split("/").pop()}。首次运行需在 Kaggle 安装依赖，约 40–55 分钟；之后会复用数据集缓存。`;
   }
@@ -1133,12 +1382,33 @@ function renderDigitalHumanControls() {
 
 function renderAvatarOptions() {
   const layout = uiLayout();
-  const list = state.avatars || [];
+  const mode = layout.mode;
+  const list = mode === "video" || mode === "image" ? avatarsForMode(mode) : [];
+  const selectedSrc =
+    (mode === "image" && isAvatarImageSrc(layout.avatar.src)) ||
+    (mode === "video" && isAvatarVideoSrc(layout.avatar.src))
+      ? layout.avatar.src
+      : "";
+  const emptyText =
+    mode === "video"
+      ? (list.length ? "选择数字人视频" : "暂无数字人视频，请先上传")
+      : (list.length ? "选择头像图片" : "暂无头像图片，请先上传");
   $("#avatarSelect").innerHTML =
-    `<option value="">${list.length ? "选择已有素材" : "暂无素材，请先上传"}</option>` +
+    `<option value="">${emptyText}</option>` +
     list
-      .map((item) => `<option value="${esc(item.src)}" ${item.src === layout.avatar.src ? "selected" : ""}>${esc(item.name)}</option>`)
+      .map((item) => `<option value="${esc(item.src)}" ${item.src === selectedSrc ? "selected" : ""}>${esc(item.name)}</option>`)
       .join("");
+  const fileInput = $("#avatarFile");
+  const fileLabel = $("#avatarUploadLabel");
+  if (fileInput) {
+    fileInput.accept =
+      mode === "video"
+        ? ".mp4,.webm,.mov,.mkv,video/mp4,video/webm,video/quicktime"
+        : ".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp";
+  }
+  if (fileLabel) {
+    fileLabel.textContent = mode === "video" ? "＋ 上传数字人视频" : "＋ 上传头像图片";
+  }
   renderInputOverview();
 }
 
@@ -1171,15 +1441,49 @@ function syncLayoutControls() {
   $("#borderColorValue").textContent = a.borderColor.toUpperCase();
   $("#frameInput").checked = a.frame !== false;
   $("#avoidInput").checked = layout.avoid !== false;
+  const masthead = layout.masthead || { scale: 1, offsetX: 0, offsetY: 0 };
+  const titleBar = layout.titleBar || { scale: 1, offsetX: 0, offsetY: 0 };
+  if ($("#mastheadScale")) {
+    $("#mastheadScale").value = String(Math.round(masthead.scale * 100));
+    $("#mastheadScaleValue").textContent = `${Math.round(masthead.scale * 100)}%`;
+  }
+  if ($("#mastheadOffsetX")) {
+    $("#mastheadOffsetX").value = String(masthead.offsetX);
+    $("#mastheadOffsetXValue").textContent = `${masthead.offsetX}px`;
+  }
+  if ($("#mastheadOffsetY")) {
+    $("#mastheadOffsetY").value = String(masthead.offsetY);
+    $("#mastheadOffsetYValue").textContent = `${masthead.offsetY}px`;
+  }
+  if ($("#titleBarScale")) {
+    $("#titleBarScale").value = String(Math.round(titleBar.scale * 100));
+    $("#titleBarScaleValue").textContent = `${Math.round(titleBar.scale * 100)}%`;
+  }
+  if ($("#titleBarOffsetX")) {
+    $("#titleBarOffsetX").value = String(titleBar.offsetX);
+    $("#titleBarOffsetXValue").textContent = `${titleBar.offsetX}px`;
+  }
+  if ($("#titleBarOffsetY")) {
+    $("#titleBarOffsetY").value = String(titleBar.offsetY);
+    $("#titleBarOffsetYValue").textContent = `${titleBar.offsetY}px`;
+  }
   const body = layout.body || { scale: 1, offsetX: 0, offsetY: 0, width: 100 };
-  $("#bodyScale").value = String(Math.round(body.scale * 100));
+  const mastheadMode = ["first", "pin-title", "pin-all"].includes(currentUi().mastheadMode)
+    ? currentUi().mastheadMode
+    : "first";
+  if ($("#mastheadMode")) $("#mastheadMode").value = mastheadMode;
+  if ($("#mastheadModeTag")) {
+    $("#mastheadModeTag").textContent =
+      { first: "仅首幕", "pin-title": "固定大标题", "pin-all": "大标题+副标题" }[mastheadMode] || "仅首幕";
+  }
+  $("#bodyScale").value = String(Math.round(clampNumber(body.scale, 0.6, 1.6, 1) * 100));
   $("#bodyScaleValue").textContent = `${Math.round(body.scale * 100)}%`;
   $("#bodyScaleTag").textContent = `${Math.round(body.scale * 100)}%`;
-  $("#bodyOffsetY").value = String(body.offsetY);
+  $("#bodyOffsetY").value = String(clampNumber(body.offsetY, -400, 400, 0));
   $("#bodyOffsetYValue").textContent = `${body.offsetY}px`;
-  $("#bodyOffsetX").value = String(body.offsetX);
+  $("#bodyOffsetX").value = String(clampNumber(body.offsetX, -260, 260, 0));
   $("#bodyOffsetXValue").textContent = `${body.offsetX}px`;
-  $("#bodyWidth").value = String(body.width);
+  $("#bodyWidth").value = String(clampNumber(body.width, 50, 115, 100));
   $("#bodyWidthValue").textContent = `${body.width}%`;
   const subtitle = layout.subtitle;
   $("#subtitlePlacement").value = subtitle.placement;
@@ -1303,8 +1607,22 @@ async function probeAvatarAspect(src) {
   });
 }
 
-async function uploadAvatar(file) {
+async function uploadAvatar(file, expectedKind = "") {
   if (!file || state.avatarBusy) return;
+  const isVid = isAvatarVideoSrc(file.name);
+  const isImg = isAvatarImageSrc(file.name);
+  if (expectedKind === "image" && !isImg) {
+    toast("头像只能上传图片（png / jpg / webp）", "error");
+    $("#avatarFile").value = "";
+    if ($("#inputAvatarUpload")) $("#inputAvatarUpload").value = "";
+    return;
+  }
+  if (expectedKind === "video" && !isVid) {
+    toast("数字人只能上传视频（mp4 / webm / mov / mkv）", "error");
+    $("#avatarFile").value = "";
+    if ($("#inputAvatarUpload")) $("#inputAvatarUpload").value = "";
+    return;
+  }
   state.avatarBusy = true;
   try {
     const res = await fetch(U("/api/avatars/upload"), {
@@ -1316,21 +1634,29 @@ async function uploadAvatar(file) {
     if (!res.ok) throw new Error(data.error || "上传失败");
     state.avatars = data.avatars || [];
     const layout = uiLayout();
-    layout.avatar.src = data.src;
-    if (layout.mode === "none") {
-      layout.mode = /\.(mp4|webm|mov)$/i.test(data.name) ? "video" : "image";
-    }
     const dh = uiDigitalHuman();
-    if (dh.enabled || !dh.reference) dh.reference = data.src;
+    const kind = isAvatarVideoSrc(data.name) ? "video" : "image";
+    if (kind === "video") {
+      state.lastAvatarVideo = data.src;
+      layout.mode = "video";
+      layout.avatar.src = data.src;
+      dh.reference = data.src;
+    } else {
+      state.lastAvatarImage = data.src;
+      layout.mode = "image";
+      layout.avatar.src = data.src;
+      if (dh.enabled) dh.enabled = false;
+    }
     await probeAvatarAspect(data.src);
     markDirty();
     renderLayoutPanel();
-    toast("素材已上传", "ok");
+    toast(kind === "video" ? "数字人视频已上传" : "头像图片已上传", "ok");
   } catch (err) {
     toast(err.message, "error");
   } finally {
     state.avatarBusy = false;
     $("#avatarFile").value = "";
+    if ($("#inputAvatarUpload")) $("#inputAvatarUpload").value = "";
   }
 }
 
@@ -1359,22 +1685,35 @@ async function saveLayoutPreset() {
 function renderStyleGrid() {
   const ui = currentUi();
   const copy = previewSeriesCopy();
-  const titleLines = typeof window !== "undefined" && window.OdTitleBreak
-    ? window.OdTitleBreak.splitTitleLines(copy.title || "在这里写标题")
-    : [copy.title || "在这里写标题"];
-  const titleHtml = titleLines.map((line) => esc(line)).join("<br />");
-  const activeId = STYLES[ui.styleId] ? ui.styleId : Object.keys(STYLES)[0];
+  const titleFit = previewTitleLines(copy.title || "在这里写标题", 336, 22, 12, {
+    hardMinSize: 11,
+    maxHeight: 56,
+    lineHeight: 1.24,
+    maxLines: 3,
+    preferSingleMaxUnits: 8,
+    maxUnitsPerLine: 11,
+  });
+  const titleHtml = (titleFit?.lines || ["在这里写标题"]).map((line) => esc(line)).join("<br />");
+  const stylesMap = allStyles();
+  const activeId = stylesMap[ui.styleId] ? ui.styleId : Object.keys(stylesMap)[0];
 
-  const picks = Object.entries(STYLES)
-    .map(
-      ([id, s]) =>
-        `<button class="style-pick ${activeId === id ? "active" : ""}" data-style="${id}" type="button"><i style="--s-accent:${s.accent}"></i><span>${esc(s.name)}</span></button>`,
-    )
+  const picks = Object.entries(stylesMap)
+    .map(([id, s]) => {
+      const delBtn = s.custom
+        ? `<span class="style-pick-del" data-delete-style-pack="${esc(id)}" title="删除风格包">×</span>`
+        : "";
+      return `<button class="style-pick ${activeId === id ? "active" : ""}" data-style="${esc(id)}" type="button"><i style="--s-accent:${s.accent}"></i><span>${esc(s.name)}</span>${delBtn}</button>`;
+    })
     .join("");
 
-  const s = STYLES[activeId];
+  const s = stylesMap[activeId];
   const lk = s.look || {};
-  const thumbSize = previewFitSize(copy.title || "", 360, 24, 13);
+  const thumbSize = titleFit?.size || previewFitSize(copy.title || "", 336, 22, 12);
+  const tagLines = String(copy.tagline || copy.sceneTitle || "")
+    .split("\n")
+    .map((line) => esc(line.trim()))
+    .filter(Boolean)
+    .join("<br />");
   const vars = `--s-bg:${s.bg};--s-ink:${s.ink};--s-dim:${s.dim};--s-accent:${s.accent};--s-font:${s.font};--s-display:${lk.display || s.font};--t-size:${thumbSize}px;--t-weight:${lk.weight || 800};--t-track:${lk.track || 0}px;--t-radius:${lk.radius || 0}px`;
   const lookClass = `look-${lk.marker || "bar"} pat-${lk.pattern || "none"} align-${lk.align || "left"}${lk.upper ? " is-upper" : ""}`;
   const preview = `<div class="style-preview">
@@ -1383,15 +1722,31 @@ function renderStyleGrid() {
         <div class="t-kicker">${esc(copy.kicker || s.code)}</div>
         <div class="t-title">${titleHtml}</div>
         <div class="t-rule"></div>
-        <div class="t-caption">${esc(copy.tagline || copy.sceneTitle || "")}</div>
+        <div class="t-caption">${tagLines}</div>
       </div>
-      <div class="style-meta"><b>${esc(s.name)}</b><span>${esc(s.code)}</span></div>
+      <div class="style-meta"><b>${esc(s.name)}</b><span>${esc(s.code)}${s.custom ? " · 风格包" : ""}</span></div>
     </div>`;
 
-  $("#styleGrid").innerHTML = `<div class="style-picks">${picks}</div><div class="style-preview-row">${preview}</div>`;
+  const packBar = `<div class="style-pack-bar">
+      <button class="btn tiny ghost" id="copyStylePromptBtn" type="button">复制风格提取 Prompt</button>
+      <label class="btn tiny ghost file-btn">导入风格包 JSON<input type="file" id="stylePackFile" accept="application/json,.json" hidden /></label>
+    </div>`;
+
+  $("#styleGrid").innerHTML = `<div class="style-picks">${picks}</div><div class="style-preview-row">${preview}</div>${packBar}`;
 
   $$("#motionSeg button").forEach((btn) => btn.classList.toggle("active", btn.dataset.motion === ui.motion));
   $("#motionNote").textContent = MOTION_NOTES[ui.motion] || MOTION_NOTES.standard;
+  $$("#aspectRatioSeg button").forEach((btn) => btn.classList.toggle("active", btn.dataset.aspect === ui.aspectRatio));
+  $$("#photoOrientationSeg button").forEach((btn) =>
+    btn.classList.toggle("active", btn.dataset.orientation === ui.photoOrientation),
+  );
+  const badge = $("#photoOrientationBadge");
+  if (badge) {
+    const eff = effectivePhotoOrientation(ui.photoOrientation, ui.aspectRatio);
+    const effLabel = { portrait: "竖图", landscape: "横图", any: "不限" }[eff] || "不限";
+    badge.textContent = ui.photoOrientation === "match" ? `自动：${effLabel}` : `优先：${effLabel}`;
+  }
+  if ($("#avoidTextPhotos")) $("#avoidTextPhotos").checked = ui.avoidTextPhotos !== false;
   renderLayoutPanel();
   renderMaterials();
 }
@@ -1648,6 +2003,7 @@ async function regenerateScene() {
   btn.textContent = "重排中…";
   $("#motionHint").textContent = `正在为第 ${index + 1} 幕生成候选，其他幕不会被改动…`;
   try {
+    await ensurePromptRulesSaved();
     const prompt = $("#motionPrompt").value.trim();
     const data = await api("/api/motion/scene", {
       method: "POST",
@@ -1721,6 +2077,7 @@ async function autoMotionAll() {
   btn.textContent = "AI 编排中…";
   $("#motionHint").textContent = "AI 正在读文案、判断主题并逐幕分配动效…";
   try {
+    await ensurePromptRulesSaved();
     const prompt = $("#motionPrompt").value.trim();
     const data = await api("/api/motion/auto", {
       method: "POST",
@@ -1850,37 +2207,90 @@ function stepInputMaterial(delta) {
 
 function renderInputOverview() {
   const layout = uiLayout();
-  const avatarSrc = layout.mode === "none" ? "" : layout.avatar.src;
+  const mode = ["none", "image", "video"].includes(layout.mode) ? layout.mode : "none";
+  $$("#inputAvatarModeSeg button[data-mode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  });
+
+  const validSrc =
+    mode === "image"
+      ? (isAvatarImageSrc(layout.avatar.src) ? layout.avatar.src : "")
+      : mode === "video"
+        ? (isAvatarVideoSrc(layout.avatar.src) ? layout.avatar.src : "")
+        : "";
+  const list = mode === "image" || mode === "video" ? avatarsForMode(mode) : [];
+
+  const mediaLabel = $("#inputAvatarMediaLabel");
+  if (mediaLabel) {
+    mediaLabel.textContent =
+      mode === "image"
+        ? "头像图片（仅列出图片素材）"
+        : mode === "video"
+          ? "数字人参考 / 出镜视频（仅列出视频素材）"
+          : "当前纯文案出片，不叠加头像或数字人";
+  }
+
   const avatarSelect = $("#inputAvatarSelect");
   if (avatarSelect) {
-    avatarSelect.innerHTML =
-      `<option value="">不使用数字人</option>` +
-      (state.avatars || [])
-        .map((item) => `<option value="${esc(item.src)}" ${avatarSrc && item.src === avatarSrc ? "selected" : ""}>${esc(item.name)}</option>`)
-        .join("");
+    if (mode === "none") {
+      avatarSelect.disabled = true;
+      avatarSelect.innerHTML = `<option value="">不使用头像与数字人</option>`;
+    } else {
+      avatarSelect.disabled = false;
+      const placeholder =
+        mode === "video"
+          ? (list.length ? "选择数字人视频" : "暂无数字人视频，请先上传")
+          : (list.length ? "选择头像图片" : "暂无头像图片，请先上传");
+      avatarSelect.innerHTML =
+        `<option value="">${placeholder}</option>` +
+        list
+          .map((item) => `<option value="${esc(item.src)}" ${validSrc && item.src === validSrc ? "selected" : ""}>${esc(item.name)}</option>`)
+          .join("");
+    }
   }
+
+  const uploadBtn = $("#inputAvatarUploadBtn");
+  const uploadInput = $("#inputAvatarUpload");
+  const uploadLabel = $("#inputAvatarUploadLabel");
+  if (uploadBtn) uploadBtn.classList.toggle("hidden", mode === "none");
+  if (uploadInput) {
+    uploadInput.accept =
+      mode === "video"
+        ? ".mp4,.webm,.mov,.mkv,video/mp4,video/webm,video/quicktime"
+        : ".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp";
+  }
+  if (uploadLabel) {
+    uploadLabel.textContent = mode === "video" ? "上传数字人视频" : "上传头像图片";
+  }
+
   const avatarPreview = $("#inputAvatarPreview");
   if (avatarPreview) {
-    const key = `${layout.mode}|${avatarSrc}`;
+    const key = `${mode}|${validSrc}`;
     if (avatarPreview.dataset.key !== key) {
       avatarPreview.dataset.key = key;
-      if (!avatarSrc) {
-        avatarPreview.innerHTML = `<span class="io-thumb-empty">未选择</span>`;
-      } else if (/\.(mp4|webm|mov)(\?|$)/i.test(avatarSrc)) {
-        avatarPreview.innerHTML = `<video src="${esc(avatarUrl(avatarSrc))}" muted autoplay loop playsinline></video><i class="io-thumb-badge">视频</i>`;
+      if (mode === "none") {
+        avatarPreview.innerHTML = `<span class="io-thumb-empty">未启用</span>`;
+      } else if (!validSrc) {
+        avatarPreview.innerHTML = `<span class="io-thumb-empty">${mode === "video" ? "未选视频" : "未选图片"}</span>`;
+      } else if (mode === "video") {
+        avatarPreview.innerHTML = `<video src="${esc(avatarUrl(validSrc))}" muted autoplay loop playsinline></video><i class="io-thumb-badge">视频</i>`;
       } else {
-        avatarPreview.innerHTML = `<img src="${esc(avatarUrl(avatarSrc))}" alt="" /><i class="io-thumb-badge">图片</i>`;
+        avatarPreview.innerHTML = `<img src="${esc(avatarUrl(validSrc))}" alt="" /><i class="io-thumb-badge">图片</i>`;
       }
     }
   }
   const avatarNote = $("#inputAvatarNote");
   if (avatarNote) {
-    const current = (state.avatars || []).find((item) => item.src === avatarSrc);
-    avatarNote.textContent = !avatarSrc
-      ? "未使用数字人；可上传参考视频或头像图片"
-      : current
-        ? `当前：${current.name}`
-        : "可上传参考视频或头像图片";
+    const current = list.find((item) => item.src === validSrc);
+    if (mode === "none") {
+      avatarNote.textContent = "切换为「头像(图)」或「数字人(视频)」后可选择对应素材";
+    } else if (current) {
+      avatarNote.textContent = `当前${mode === "video" ? "视频" : "图片"}：${current.name}`;
+    } else {
+      avatarNote.textContent = mode === "video"
+        ? "仅支持视频文件（mp4 / webm / mov / mkv）"
+        : "仅支持图片文件（png / jpg / webp）";
+    }
   }
   const voiceSelect = $("#inputVoiceSelect");
   if (voiceSelect) {
@@ -1964,6 +2374,150 @@ async function refreshMotionPanel() {
   }
 }
 
+const PROMPT_RULE_LIMITS = { global: 2400, storyboard: 1600, motion: 1600 };
+const PROMPT_RULE_HINTS = {
+  global: "追加到所有内置 AI 与外部导演请求末尾",
+  storyboard: "仅作用于 AI 分镜切幕、版式与外部导演 Prompt",
+  motion: "仅作用于 AI 全片动效与单幕重排",
+};
+const PROMPT_RULE_PRESETS = [
+  {
+    label: "竖屏纵向优先",
+    text: "严格适配 9:16 竖屏：优先使用纵向排列版式，避免多条要点横排挤压；时间轴/步骤保持上下推进。",
+  },
+  {
+    label: "字数精简防溢出",
+    text: "title 控制在 14 字以内；bullets 控制在 2-3 条、每条 6-15 个字，不写整段长句，避免换行过多。",
+  },
+  {
+    label: "人物配图优先华人",
+    text: "涉及人物或团队的泛指场景，配图检索词优先中国人/华人；若文案点名具体名人或公司则直接用真实姓名。",
+  },
+  {
+    label: "风格克制不夸张",
+    text: "语气专业克制，不使用感叹号和夸张标题党词汇，重点突出现实依据与关键信息。",
+  },
+  {
+    label: "数据幕聚焦核心数字",
+    text: "遇到数据或对比时优先拆成单核心数字或上下对照（compare-stack），不要在一个页面堆砌过多文字。",
+  },
+];
+
+function renderPromptRulesCard() {
+  const editor = $("#prEditor");
+  if (!editor) return;
+  const tab = PROMPT_RULE_LIMITS[state.promptRuleTab] ? state.promptRuleTab : "global";
+  state.promptRuleTab = tab;
+  const rules = state.promptRules || { global: "", storyboard: "", motion: "" };
+  const val = String(rules[tab] || "");
+  const limit = PROMPT_RULE_LIMITS[tab];
+  if (editor.value !== val) editor.value = val;
+
+  $$("#prTabs button[data-pr-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.prTab === tab);
+  });
+
+  const gLen = String(rules.global || "").trim().length;
+  const sLen = String(rules.storyboard || "").trim().length;
+  const mLen = String(rules.motion || "").trim().length;
+  const totalLen = gLen + sLen + mLen;
+  if ($("#prBadgeGlobal")) $("#prBadgeGlobal").textContent = String(gLen);
+  if ($("#prBadgeStoryboard")) $("#prBadgeStoryboard").textContent = String(sLen);
+  if ($("#prBadgeMotion")) $("#prBadgeMotion").textContent = String(mLen);
+  if ($("#prSummaryTag")) {
+    $("#prSummaryTag").textContent = totalLen ? `已设 ${totalLen} 字` : "未设置";
+  }
+  if ($("#prHint")) $("#prHint").textContent = PROMPT_RULE_HINTS[tab] || "";
+  if ($("#prCount")) $("#prCount").textContent = `${val.length} / ${limit} 字`;
+  const saveEl = $("#prSaveState");
+  if (saveEl) {
+    saveEl.textContent = state.promptRulesDirty ? "未保存" : "已保存";
+    saveEl.classList.toggle("dirty", Boolean(state.promptRulesDirty));
+  }
+
+  const presetsEl = $("#prPresets");
+  if (presetsEl && !presetsEl.children.length) {
+    presetsEl.innerHTML = PROMPT_RULE_PRESETS.map(
+      (item, idx) => `<button type="button" class="pr-chip" data-pr-preset="${idx}">+ ${esc(item.label)}</button>`,
+    ).join("");
+  }
+}
+
+async function loadPromptRules() {
+  if (!state.online) return;
+  try {
+    const data = await api("/api/prompts/rules");
+    state.promptRules = {
+      global: String(data?.global || ""),
+      storyboard: String(data?.storyboard || ""),
+      motion: String(data?.motion || ""),
+      updatedAt: Number(data?.updatedAt) || 0,
+    };
+    state.promptRulesDirty = false;
+    renderPromptRulesCard();
+  } catch {
+    /* 离线或接口暂不可用时忽略 */
+  }
+}
+
+async function savePromptRules(quiet = false) {
+  if (!state.online) {
+    if (!quiet) toast("服务未连接，无法保存规则", "error");
+    return false;
+  }
+  const rules = state.promptRules || {};
+  const payload = {
+    global: String(rules.global || "").slice(0, PROMPT_RULE_LIMITS.global),
+    storyboard: String(rules.storyboard || "").slice(0, PROMPT_RULE_LIMITS.storyboard),
+    motion: String(rules.motion || "").slice(0, PROMPT_RULE_LIMITS.motion),
+  };
+  const btn = $("#prSaveBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const saved = await api("/api/prompts/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.promptRules = {
+      global: String(saved?.global || ""),
+      storyboard: String(saved?.storyboard || ""),
+      motion: String(saved?.motion || ""),
+      updatedAt: Number(saved?.updatedAt) || Date.now(),
+    };
+    state.promptRulesDirty = false;
+    renderPromptRulesCard();
+    if (!quiet) toast("自定义 Prompt 规则已保存并生效", "ok");
+    if (promptUi.open) void loadPromptDebug(promptUi.scene);
+    return true;
+  } catch (err) {
+    if (!quiet) toast(err.message || "保存规则失败", "error");
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ensurePromptRulesSaved() {
+  if (!state.online || !state.promptRulesDirty) return true;
+  return savePromptRules(true);
+}
+
+function appendPromptRulePreset(index) {
+  const preset = PROMPT_RULE_PRESETS[index];
+  if (!preset) return;
+  const tab = PROMPT_RULE_LIMITS[state.promptRuleTab] ? state.promptRuleTab : "global";
+  const current = String(state.promptRules?.[tab] || "").trim();
+  if (current.includes(preset.text)) {
+    toast("该规则已包含在当前条目中", "ok");
+    return;
+  }
+  const limit = PROMPT_RULE_LIMITS[tab];
+  const next = (current ? `${current}\n${preset.text}` : preset.text).slice(0, limit);
+  state.promptRules = { ...(state.promptRules || {}), [tab]: next };
+  state.promptRulesDirty = true;
+  renderPromptRulesCard();
+}
+
 const promptUi = { open: false, tab: "storyboard", scene: 0, bundle: null, loading: false };
 
 function promptTabData() {
@@ -1975,6 +2529,7 @@ function promptTabData() {
 function promptText() {
   const data = promptTabData();
   if (!data) return "";
+  if (promptUi.tab === "director") return data.system || "";
   return `=== 系统规则 ===\n${data.system || ""}\n\n=== 请求内容 ===\n${data.user || ""}`;
 }
 
@@ -2057,6 +2612,12 @@ function renderPromptDrawer() {
     params.innerHTML = "";
   }
 
+  const isDirector = promptUi.tab === "director";
+  const systemLabelEl = $("#pxSystemLabel");
+  if (systemLabelEl) systemLabelEl.textContent = isDirector ? "完整外部导演 Prompt（已含自定义规则）" : "系统规则";
+  const userBlockEl = $("#pxUserBlock");
+  if (userBlockEl) userBlockEl.classList.toggle("hidden", isDirector);
+
   const system = data?.system || "";
   const user = data?.user || "";
   $("#pxSystem").textContent = system;
@@ -2101,6 +2662,7 @@ async function openPromptDrawer() {
   $("#promptDrawer").classList.remove("hidden");
   $("#promptDrawer").setAttribute("aria-hidden", "false");
   document.body.classList.add("px-open");
+  await ensurePromptRulesSaved();
   await loadPromptDebug();
 }
 
@@ -2167,11 +2729,128 @@ const ROLE_LABELS = {
   closing: "收尾",
 };
 
+const ROLE_VARIANTS = {
+  hook: ["hero-backdrop", "hero-split", "hero-mask"],
+  claim: ["statement", "statement-side"],
+  data: ["stat-hero", "stat-row", "bars", "progress"],
+  compare: ["compare-split", "compare-stack"],
+  list: ["list-stack", "list-cards", "list-chips"],
+  quote: ["quote-card", "quote-mask"],
+  process: ["steps", "timeline"],
+  place: ["location-card", "location-full"],
+  reveal: ["reveal-stack", "reveal-split"],
+  closing: ["closing-cta", "closing-minimal"],
+};
+
+const TRANSITION_LABELS = {
+  cut: "硬切 cut",
+  fade: "淡入 fade",
+  push: "推入 push",
+  blur: "虚焦 blur",
+  wipe: "擦除 wipe",
+  scale: "缩放 scale",
+  flash: "闪白 flash",
+};
+
+const FOCAL_LABELS = {
+  title: "标题 title",
+  number: "数字 number",
+  quote: "引语 quote",
+  keyword: "关键词 keyword",
+  photo: "画面 photo",
+};
+
+const PACE_LABELS = {
+  fast: "快 fast",
+  steady: "稳 steady",
+  calm: "缓 calm",
+};
+
+function renderDirectorBar(scene) {
+  if (!scene) return "";
+  const role = ROLE_VARIANTS[scene.role] ? scene.role : "claim";
+  const variants = ROLE_VARIANTS[role] || ["statement"];
+  const variant = variants.includes(scene.variant) ? scene.variant : variants[0];
+  const transition = TRANSITION_LABELS[scene.transition] ? scene.transition : "fade";
+  const focal = FOCAL_LABELS[scene.focal] ? scene.focal : "title";
+  const pace = PACE_LABELS[scene.pace] ? scene.pace : "steady";
+  const opt = (entries, current) =>
+    entries
+      .map(([val, label]) => `<option value="${esc(val)}"${val === current ? " selected" : ""}>${esc(label)}</option>`)
+      .join("");
+  const cues = Array.isArray(scene.emphasisCues) && scene.emphasisCues.length
+    ? scene.emphasisCues
+    : (Array.isArray(scene.emphasis) ? scene.emphasis : []).map((text) => ({ text }));
+  const chips = cues.length
+    ? `<div class="director-chips">${cues
+        .map((c) => {
+          const atText = Number.isFinite(Number(c?.at)) ? ` · ${Number(c.at).toFixed(1)}s` : "";
+          return `<span class="director-chip">${esc(c?.text || "")}${esc(atText)}</span>`;
+        })
+        .join("")}</div>`
+    : "";
+  return `<div class="director-title-edit" data-director-scene="${esc(scene.id)}">
+    <textarea data-director-title rows="2" maxlength="48" placeholder="本幕副标题（可回车手动换行）">${esc(scene.title || "")}</textarea>
+    <button type="button" class="btn tiny" data-director-title-save>改标题</button>
+  </div>
+  <div class="director-bar" data-director-scene="${esc(scene.id)}">
+    <label class="director-field"><span>角色</span><select data-director-field="role">${opt(Object.entries(ROLE_LABELS), role)}</select></label>
+    <label class="director-field"><span>变体</span><select data-director-field="variant">${opt(variants.map((v) => [v, v]), variant)}</select></label>
+    <label class="director-field"><span>转场</span><select data-director-field="transition">${opt(Object.entries(TRANSITION_LABELS), transition)}</select></label>
+    <label class="director-field"><span>焦点</span><select data-director-field="focal">${opt(Object.entries(FOCAL_LABELS), focal)}</select></label>
+    <label class="director-field"><span>节奏</span><select data-director-field="pace">${opt(Object.entries(PACE_LABELS), pace)}</select></label>
+  </div>${chips}`;
+}
+
+async function updateSceneDirectorField(sceneId, field, value) {
+  if (!sceneId || !field) return;
+  try {
+    state.stillPreview = null;
+    const data = await api("/api/scene/director", {
+      method: "POST",
+      body: JSON.stringify({ sceneId, [field]: value }),
+    });
+    if (data.motion) state.motion = data.motion;
+    else if (state.motion && Array.isArray(data.scenes)) state.motion.scenes = data.scenes;
+    renderMaterials();
+    refreshPlanState();
+    toast("已更新本幕导演参数", "ok");
+  } catch (err) {
+    toast(err.message || "更新导演参数失败", "error");
+    renderMaterials();
+  }
+}
+
+async function renderRealSceneStill(scene) {
+  if (!scene) return;
+  if (state.stillPreview?.sceneId === scene.id && state.stillPreview.url) {
+    state.stillPreview = null;
+    renderMaterials();
+    return;
+  }
+  state.stillPreview = { sceneId: scene.id, url: "", loading: true, error: "" };
+  renderMaterials();
+  try {
+    const data = await api("/api/scene/still", {
+      method: "POST",
+      body: JSON.stringify({ sceneIndex: scene.index }),
+    });
+    state.stillPreview = { sceneId: scene.id, url: data.url || "", loading: false, error: "" };
+    renderMaterials();
+    toast(`已渲染真实帧（第 ${data.frame} 帧）`, "ok");
+  } catch (err) {
+    state.stillPreview = null;
+    renderMaterials();
+    toast(err.message || "真实帧渲染失败", "error");
+  }
+}
+
 function renderPlanState() {
   const tag = $("#planState");
   const note = $("#planNote");
   const plan = state.plan;
   const active = Boolean(plan?.exists && plan?.external);
+  const warnings = Array.isArray(plan?.warnings) ? plan.warnings : [];
   if (tag) {
     tag.textContent = active
       ? plan.stale
@@ -2180,11 +2859,15 @@ function renderPlanState() {
       : "未导入";
   }
   if (note) {
-    note.textContent = active
-      ? plan.stale
-        ? "文案已变化，重新导出并导入方案后才会生效。"
-        : `已锁定 ${plan.count || 0} 幕外部方案；清除后恢复 AI / 规则版分镜。`
-      : "导入后会立即重生成预览稿，不触发配音与渲染。";
+    if (!active) {
+      note.textContent = "导入后会立即重生成预览稿，不触发配音与渲染。";
+    } else if (plan.stale) {
+      note.textContent = "文案已变化，重新导出并导入方案后才会生效。";
+    } else if (warnings.length) {
+      note.textContent = `已锁定 ${plan.count || 0} 幕外部方案（自动修正 ${warnings.length} 项：${warnings[0]}）。`;
+    } else {
+      note.textContent = `已锁定 ${plan.count || 0} 幕外部方案；清除后恢复 AI / 规则版分镜。`;
+    }
   }
 }
 
@@ -2199,9 +2882,10 @@ async function refreshPlanState() {
 
 async function copyPlanPrompt() {
   try {
+    await ensurePromptRulesSaved();
     const data = await api("/api/plan/export");
     await navigator.clipboard.writeText(data.prompt || "");
-    toast("已复制导演 Prompt，粘贴给高级模型即可", "ok");
+    toast("已复制导演 Prompt（已附加自定义规则），粘贴给高级模型即可", "ok");
   } catch (err) {
     toast(err.message || "导出 Prompt 失败", "error");
   }
@@ -2209,6 +2893,7 @@ async function copyPlanPrompt() {
 
 async function downloadPlanPrompt() {
   try {
+    await ensurePromptRulesSaved();
     const res = await fetch(U("/api/plan/export?format=markdown"), { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
@@ -2234,9 +2919,16 @@ async function importPlanFile(file) {
       method: "POST",
       body: JSON.stringify({ plan: parsed, apply: true, model: "external" }),
     });
-    state.plan = { exists: true, external: true, count: data.count, meta: { source: "external" } };
+    state.plan = {
+      exists: true,
+      external: true,
+      count: data.count,
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      meta: { source: "external" },
+    };
     renderPlanState();
-    toast(`已导入 ${data.count} 幕外部方案，正在重生成预览…`, "ok");
+    const warnSuffix = data.warnings?.length ? `（已自动修正 ${data.warnings.length} 项）` : "";
+    toast(`已导入 ${data.count} 幕外部方案${warnSuffix}，正在重生成预览…`, "ok");
     setTimeout(() => refreshStoryboardMeta(), 1200);
     setTimeout(() => refreshStoryboardMeta(), 5000);
   } catch (err) {
@@ -2302,13 +2994,24 @@ function renderStoryboardStatus() {
     text = "分镜已更新 · 动效待编排";
     note = prep.motionError ? `自动编排没完成：${prep.motionError}` : "分隔幕可单独重排，或直接生成时沿用现有方案";
   } else {
-    dotClass = "ok";
-    text = "分镜已同步";
-    const plan = state.runPlan;
-    note = scenes
-      ? `${scenes} 幕 · ${plan?.voice ? "生成时会复用分镜和配音" : plan?.storyboard ? "生成时会复用分镜" : "生成时按当前方案执行"}`
-      : "还没有分镜";
+    if (state.config.ai?.enabled && status.planner === "heuristic" && status.aiFallbackReason) {
+      dotClass = "warn";
+      text = "AI 分镜已回退规则版";
+      note = `AI 调用失败（${status.aiFallbackReason}），已自动回退规则版；可点「更新分镜」重试`;
+    } else {
+      dotClass = "ok";
+      text = "分镜已同步";
+      const plan = state.runPlan;
+      const reuseParts = [];
+      if (plan?.storyboard) reuseParts.push("分镜");
+      if (plan?.voice) reuseParts.push("配音");
+      if (plan?.digitalHuman) reuseParts.push("数字人");
+      note = scenes
+        ? `${scenes} 幕 · ${reuseParts.length ? `生成时会复用${reuseParts.join("、")}` : "生成时按当前方案执行"}`
+        : "还没有分镜";
+    }
   }
+  renderReuseControls();
   dot.className = `ss-dot ${dotClass}`;
   label.textContent = text;
   detail.textContent = note;
@@ -2355,6 +3058,38 @@ async function refreshStoryboardMeta() {
         scenes: Array.isArray(data.scenes) ? data.scenes : state.motion.scenes,
       };
     }
+    const scriptMatchesSaved = normalizeScriptCmp(state.script) === normalizeScriptCmp(state.savedScript);
+    if (scriptMatchesSaved && !data.stale) {
+      const genTitle = String(data.series?.title || data.meta?.seriesTitle || motion?.meta?.seriesTitle || "");
+      const genTagline = String(data.series?.tagline || data.meta?.seriesTagline || motion?.meta?.seriesTagline || "");
+      let seriesUpdated = false;
+      const curSeries = state.series || { title: "", tagline: "", autoTitle: true, autoTagline: true };
+      const nextSeries = {
+        title: String(curSeries.title || ""),
+        tagline: String(curSeries.tagline || ""),
+        autoTitle: curSeries.autoTitle !== undefined ? Boolean(curSeries.autoTitle) : !String(curSeries.title || "").trim(),
+        autoTagline: curSeries.autoTagline !== undefined ? Boolean(curSeries.autoTagline) : !String(curSeries.tagline || "").trim(),
+      };
+      const titleEl = $("#seriesTitle");
+      const taglineEl = $("#seriesTagline");
+      if ((!nextSeries.title.trim() || nextSeries.autoTitle) && genTitle && document.activeElement !== titleEl) {
+        if (nextSeries.title !== genTitle) seriesUpdated = true;
+        nextSeries.title = genTitle;
+        nextSeries.autoTitle = data.series?.autoTitle !== undefined ? Boolean(data.series.autoTitle) : true;
+      }
+      if ((!nextSeries.tagline.trim() || nextSeries.autoTagline) && genTagline && document.activeElement !== taglineEl) {
+        if (nextSeries.tagline !== genTagline) seriesUpdated = true;
+        nextSeries.tagline = genTagline;
+        nextSeries.autoTagline = data.series?.autoTagline !== undefined ? Boolean(data.series.autoTagline) : true;
+      }
+      state.series = nextSeries;
+      state.seriesScriptText = state.script;
+      if (seriesUpdated) {
+        renderInputOverview();
+        renderStyleGrid();
+        schedulePreviewRefresh();
+      }
+    }
     if (data.materials) {
       state.materials = data.materials;
       renderMaterials();
@@ -2388,6 +3123,7 @@ async function requestStoryboardPrep({ force = true, reason = "", autoMotion = t
   state.prep = { ...(state.prep || {}), state: "running", stage: "生成分镜", logs: [], pending: false, error: "" };
   renderStoryboardStatus();
   try {
+    await ensurePromptRulesSaved();
     const data = await api("/api/storyboard/generate", {
       method: "POST",
       body: JSON.stringify({ force, autoMotion, reason }),
@@ -2437,27 +3173,125 @@ function materialChapterOptions(selected) {
   ].join("");
 }
 
-const PREVIEW_W = 1080;
-const PREVIEW_H = 1920;
-const PREVIEW_SIDE = 66;
-const PREVIEW_SAFE_BOTTOM = 380;
-const PREVIEW_PALETTES = {
-  amber: { bg: "#0E1116", bgSoft: "#161B23", ink: "#F5F1EA", inkDim: "rgba(245, 241, 234, 0.62)", accent: "#E8A33D" },
-  tech: { bg: "#06121B", bgSoft: "#0B1D29", ink: "#E9F7FF", inkDim: "rgba(233, 247, 255, 0.64)", accent: "#38D6E6" },
-  paper: { bg: "#F2EDE3", bgSoft: "#E9E1D4", ink: "#1C1916", inkDim: "rgba(28, 25, 22, 0.66)", accent: "#B8452F" },
-  mono: { bg: "#050505", bgSoft: "#0D0D0D", ink: "#FFFFFF", inkDim: "rgba(255, 255, 255, 0.64)", accent: "#FFFFFF" },
-  swiss: { bg: "#F5F5F2", bgSoft: "#E7E7E1", ink: "#101010", inkDim: "rgba(16, 16, 16, 0.62)", accent: "#E12D24" },
-  poster: { bg: "#101C4A", bgSoft: "#1B2C6B", ink: "#FFF6E4", inkDim: "rgba(255, 246, 228, 0.68)", accent: "#FFC93C" },
-  terminal: { bg: "#03100B", bgSoft: "#071C12", ink: "#D6FFE6", inkDim: "rgba(214, 255, 230, 0.62)", accent: "#35F59B" },
-  glass: { bg: "#101528", bgSoft: "#18203A", ink: "#F3F6FF", inkDim: "rgba(243, 246, 255, 0.64)", accent: "#8FB3FF" },
+const ASPECT_PRESETS = {
+  "9:16": { id: "9:16", label: "9:16 竖屏", width: 1080, height: 1920, orientation: "portrait" },
+  "3:4": { id: "3:4", label: "3:4 竖屏", width: 1080, height: 1440, orientation: "portrait" },
+  "16:9": { id: "16:9", label: "16:9 横屏", width: 1920, height: 1080, orientation: "landscape" },
+  "4:3": { id: "4:3", label: "4:3 横屏", width: 1440, height: 1080, orientation: "landscape" },
+  "1:1": { id: "1:1", label: "1:1 方形", width: 1080, height: 1080, orientation: "square" },
 };
 
+function previewCanvasSpec() {
+  const key = currentUi()?.aspectRatio;
+  return ASPECT_PRESETS[key] || ASPECT_PRESETS["9:16"];
+}
+
+function effectivePhotoOrientation(photoOrientation = "match", aspectRatio = "9:16") {
+  if (photoOrientation === "portrait" || photoOrientation === "landscape" || photoOrientation === "any") {
+    return photoOrientation;
+  }
+  const spec = ASPECT_PRESETS[aspectRatio] || ASPECT_PRESETS["9:16"];
+  if (spec.orientation === "portrait") return "portrait";
+  if (spec.orientation === "landscape") return "landscape";
+  return "any";
+}
+
+function previewCanvasMetrics(width = 1080, height = 1920) {
+  const w = Number.isFinite(width) && width > 0 ? width : 1080;
+  const h = Number.isFinite(height) && height > 0 ? height : 1920;
+  const scaleX = w / 1080;
+  const scaleY = h / 1920;
+  const isDefault = Math.round(w) === 1080 && Math.round(h) === 1920;
+  const side = isDefault ? 66 : Math.round(66 * Math.min(1.35, Math.max(0.85, scaleX)));
+  const safeBottom = isDefault ? 380 : Math.round(380 * Math.max(0.56, scaleY));
+  const titleH = isDefault ? 590 : Math.round(Math.max(332, h * (590 / 1920)));
+  const titleBarTop = isDefault ? 410 : Math.round(Math.max(200, titleH * (410 / 590)));
+  const textAnchor = isDefault ? 668 : Math.round(titleH + Math.max(36, 78 * scaleY));
+  return {
+    width: w,
+    height: h,
+    scaleX,
+    scaleY,
+    isLandscape: w > h,
+    side,
+    safeBottom,
+    titleH,
+    titleBarTop,
+    textAnchor,
+    mastheadTop: isDefault ? 76 : Math.round(76 * Math.max(0.62, scaleY)),
+    mastheadMaxHeight: isDefault ? 260 : Math.round(260 * Math.max(0.56, scaleY)),
+    mastheadMaxSize: isDefault ? 136 : Math.round(136 * Math.max(0.6, scaleY)),
+    mastheadMinSize: isDefault ? 52 : Math.round(52 * Math.max(0.7, scaleY)),
+    mastheadTagMaxSize: isDefault ? 30 : Math.round(30 * Math.max(0.78, scaleY)),
+    mastheadTagMinSize: isDefault ? 20 : Math.round(20 * Math.max(0.85, scaleY)),
+    materialFullTop: isDefault ? 600 : Math.round(titleH + 10),
+    materialTopTop: isDefault ? 980 : Math.round(h * 0.52),
+    materialLeftTop: isDefault ? 660 : Math.round(titleH + 40),
+    materialLeftSplit: isDefault ? 620 : Math.round(w * (620 / 1080)),
+    materialTopBoxH: isDefault ? 560 : Math.round(Math.max(300, h * (560 / 1920))),
+  };
+}
+const PREVIEW_PALETTES = {
+  amber: { bg: "#0E1116", bgSoft: "#161B23", ink: "#F5F1EA", inkDim: "rgba(245, 241, 234, 0.62)", inkFaint: "rgba(245, 241, 234, 0.34)", accent: "#E8A33D", accentSoft: "rgba(232, 163, 61, 0.16)", line: "rgba(245, 241, 234, 0.16)" },
+  tech: { bg: "#06121B", bgSoft: "#0B1D29", ink: "#E9F7FF", inkDim: "rgba(233, 247, 255, 0.64)", inkFaint: "rgba(233, 247, 255, 0.36)", accent: "#38D6E6", accentSoft: "rgba(56, 214, 230, 0.14)", line: "rgba(233, 247, 255, 0.14)" },
+  paper: { bg: "#F2EDE3", bgSoft: "#E9E1D4", ink: "#1C1916", inkDim: "rgba(28, 25, 22, 0.66)", inkFaint: "rgba(28, 25, 22, 0.38)", accent: "#B8452F", accentSoft: "rgba(184, 69, 47, 0.14)", line: "rgba(28, 25, 22, 0.16)" },
+  mono: { bg: "#050505", bgSoft: "#0D0D0D", ink: "#FFFFFF", inkDim: "rgba(255, 255, 255, 0.64)", inkFaint: "rgba(255, 255, 255, 0.34)", accent: "#FFFFFF", accentSoft: "rgba(255, 255, 255, 0.10)", line: "rgba(255, 255, 255, 0.16)" },
+  swiss: { bg: "#F5F5F2", bgSoft: "#E7E7E1", ink: "#101010", inkDim: "rgba(16, 16, 16, 0.62)", inkFaint: "rgba(16, 16, 16, 0.36)", accent: "#E12D24", accentSoft: "rgba(225, 45, 36, 0.12)", line: "rgba(16, 16, 16, 0.16)" },
+  poster: { bg: "#101C4A", bgSoft: "#1B2C6B", ink: "#FFF6E4", inkDim: "rgba(255, 246, 228, 0.68)", inkFaint: "rgba(255, 246, 228, 0.38)", accent: "#FFC93C", accentSoft: "rgba(255, 201, 60, 0.16)", line: "rgba(255, 246, 228, 0.18)" },
+  terminal: { bg: "#03100B", bgSoft: "#071C12", ink: "#D6FFE6", inkDim: "rgba(214, 255, 230, 0.62)", inkFaint: "rgba(214, 255, 230, 0.34)", accent: "#35F59B", accentSoft: "rgba(53, 245, 155, 0.12)", line: "rgba(214, 255, 230, 0.16)" },
+  glass: { bg: "#101528", bgSoft: "#18203A", ink: "#F3F6FF", inkDim: "rgba(243, 246, 255, 0.64)", inkFaint: "rgba(243, 246, 255, 0.34)", accent: "#8FB3FF", accentSoft: "rgba(143, 179, 255, 0.16)", line: "rgba(243, 246, 255, 0.14)" },
+};
+
+function renderReuseControls() {
+  const voiceHint = $("#reuseVoiceHint");
+  const dhHint = $("#reuseDhHint");
+  const dhCheck = $("#reuseDhCheck");
+  const animBtn = $("#rerenderAnimBtn");
+  const plan = state.runPlan;
+  const dhOn = Boolean(uiDigitalHuman()?.enabled);
+  if (voiceHint) {
+    voiceHint.textContent = plan?.voice
+      ? `文案未变，可复用配音（${plan.voiceFrom || "历史"}）`
+      : "文案不变时复用已有配音";
+  }
+  if (dhHint) {
+    dhHint.textContent = !dhOn
+      ? "数字人未开启（仅复用配音）"
+      : plan?.digitalHuman
+        ? `已匹配数字人（${plan.digitalHumanFrom || "历史"}，直接复用不重跑 Kaggle）`
+        : "复用已有数字人（本次需重新生成或参考已变）";
+  }
+  if (dhCheck) dhCheck.disabled = !dhOn;
+  if (animBtn) {
+    const canAnim = Boolean(plan?.voice && (!dhOn || plan?.digitalHuman));
+    animBtn.disabled = Boolean(state.runActive || !plan?.voice);
+    animBtn.title = canAnim
+      ? "跳过配音与数字人合成，仅重跑时间轴与 Remotion 画面渲染"
+      : "需要先有可复用的配音/数字人历史记录";
+  }
+}
+
 function previewPalette() {
-  return PREVIEW_PALETTES[currentUi().styleId] || PREVIEW_PALETTES.amber;
+  const id = currentUi().styleId;
+  if (PREVIEW_PALETTES[id]) return PREVIEW_PALETTES[id];
+  const entry = allStyles()[id];
+  if (entry) {
+    return {
+      bg: entry.bg,
+      bgSoft: entry.bgSoft || entry.bg,
+      ink: entry.ink,
+      inkDim: entry.dim,
+      inkFaint: entry.inkFaint || entry.dim,
+      accent: entry.accent,
+      accentSoft: entry.accentSoft || "rgba(232, 163, 61, 0.16)",
+      line: entry.line || "rgba(245, 241, 234, 0.16)",
+    };
+  }
+  return PREVIEW_PALETTES.amber;
 }
 
 function previewLook() {
-  const s = STYLES[currentUi().styleId] || STYLES.amber;
+  const s = allStyles()[currentUi().styleId] || STYLES.amber;
   return s.look || STYLES.amber.look;
 }
 
@@ -2496,46 +3330,50 @@ function previewShapeAspect(shape, aspect) {
   return 1;
 }
 
-function previewSafeBox(layout) {
-  const box = { left: PREVIEW_SIDE, right: PREVIEW_SIDE, top: 0, bottom: PREVIEW_SAFE_BOTTOM };
+function previewSafeBox(layout, cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height)) {
+  const cw = cm.width;
+  const ch = cm.height;
+  const box = { left: cm.side, right: cm.side, top: 0, bottom: cm.safeBottom };
   const avatar = layout?.avatar;
   const hasAvatar = layout?.mode !== "none" && Boolean(avatar && avatar.src);
-  if (!hasAvatar || layout.avoid === false) return { ...box, contentBottom: PREVIEW_SAFE_BOTTOM };
-  const width = Math.max(0, Math.min(PREVIEW_W, (Number(avatar.width) || 0.34) * PREVIEW_W));
+  if (!hasAvatar || layout.avoid === false) return { ...box, contentBottom: cm.safeBottom };
+  const width = Math.max(0, Math.min(cw, (Number(avatar.width) || 0.34) * cw));
   const ratio = previewShapeAspect(avatar.shape || "rounded", Number(avatar.aspect) || 0.75);
   const height = width / ratio;
-  const cx = Math.min(PREVIEW_W, Math.max(0, (Number(avatar.x) || 0.5) * PREVIEW_W));
-  const cy = Math.min(PREVIEW_H, Math.max(0, (Number(avatar.y) || 0.76) * PREVIEW_H));
+  const cx = Math.min(cw, Math.max(0, (Number(avatar.x) || 0.5) * cw));
+  const cy = Math.min(ch, Math.max(0, (Number(avatar.y) || 0.76) * ch));
   const rect = { left: cx - width / 2, top: cy - height / 2, width, height };
-  const offCenter = cx <= PREVIEW_W * 0.46 || cx >= PREVIEW_W * 0.54;
-  const overlapsTextBand = rect.top < PREVIEW_H * 0.62 && rect.top + height > PREVIEW_H * 0.18;
-  const sideBySide = width < PREVIEW_W * 0.56 && offCenter && overlapsTextBand;
+  const offCenter = cx <= cw * 0.46 || cx >= cw * 0.54;
+  const overlapsTextBand = rect.top < ch * 0.62 && rect.top + height > ch * 0.18;
+  const sideBySide = width < cw * 0.56 && offCenter && overlapsTextBand;
   const gap = Math.max(0, Number(layout.gap) || 0);
-  let contentBottom = PREVIEW_SAFE_BOTTOM;
+  let contentBottom = cm.safeBottom;
   if (sideBySide) {
-    if (cx <= PREVIEW_W * 0.46) box.left = Math.max(box.left, rect.left + width + gap);
-    else box.right = Math.max(box.right, PREVIEW_W - rect.left + gap);
-    contentBottom = Math.max(PREVIEW_SAFE_BOTTOM, Math.round(PREVIEW_H - rect.top + gap));
-  } else if (cy <= PREVIEW_H * 0.5) {
+    if (cx <= cw * 0.46) box.left = Math.max(box.left, rect.left + width + gap);
+    else box.right = Math.max(box.right, cw - rect.left + gap);
+    contentBottom = Math.max(cm.safeBottom, Math.round(ch - rect.top + gap));
+  } else if (cy <= ch * 0.5) {
     box.top = Math.max(box.top, rect.top + height + gap);
   } else {
-    box.bottom = Math.max(box.bottom, PREVIEW_H - rect.top + gap);
+    box.bottom = Math.max(box.bottom, ch - rect.top + gap);
   }
-  const maxInset = PREVIEW_W * 0.42;
+  const maxInset = cw * 0.42;
   box.left = Math.min(box.left, maxInset);
   box.right = Math.min(box.right, maxInset);
   contentBottom = Math.max(contentBottom, box.bottom);
   return { ...box, contentBottom };
 }
 
-function previewAvatar(layout) {
+function previewAvatar(layout, cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height)) {
+  const cw = cm.width;
+  const ch = cm.height;
   const avatar = layout?.avatar;
   if (!layout || layout.mode === "none" || !avatar || !avatar.src) return "";
-  const width = Math.max(0, Math.min(PREVIEW_W, (Number(avatar.width) || 0.34) * PREVIEW_W));
+  const width = Math.max(0, Math.min(cw, (Number(avatar.width) || 0.34) * cw));
   const ratio = previewShapeAspect(avatar.shape || "rounded", Number(avatar.aspect) || 0.75);
   const height = width / ratio;
-  const cx = Math.min(PREVIEW_W, Math.max(0, (Number(avatar.x) || 0.5) * PREVIEW_W));
-  const cy = Math.min(PREVIEW_H, Math.max(0, (Number(avatar.y) || 0.76) * PREVIEW_H));
+  const cx = Math.min(cw, Math.max(0, (Number(avatar.x) || 0.5) * cw));
+  const cy = Math.min(ch, Math.max(0, (Number(avatar.y) || 0.76) * ch));
   const shape = avatar.shape || "rounded";
   const clip = shape === "diamond" ? "polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)" : shape === "hexagon" ? "polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)" : "";
   const radius = shape === "circle" || shape === "ellipse" ? "50%" : shape === "rounded" ? Math.round(width * 0.07) + "px" : "0";
@@ -2560,50 +3398,55 @@ function previewAvatar(layout) {
   '</div>';
 }
 
-function previewSubtitle(layout, scene) {
+function previewSubtitle(layout, scene, cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height)) {
+  const cw = cm.width;
+  const ch = cm.height;
   const s = layout?.subtitle || {};
   const placement = ["auto", "bottom", "middle", "top"].includes(s.placement) ? s.placement : "auto";
   const align = ["left", "center", "right"].includes(s.align) ? s.align : "center";
   const offsetX = previewNum(s.offsetX, -300, 300, 0);
   const offsetY = previewNum(s.offsetY, -360, 360, 0);
-  const fontSize = Math.round(previewNum(s.fontSize, 34, 80, 54));
+  const defaultFontSize =
+    cw === 1080 && ch === 1920 ? 54 : Math.round(54 * Math.max(0.82, Math.min(1, ch / 1600)));
+  const defaultMarginV = ch === 1920 ? 240 : Math.round(240 * cm.scaleY);
+  const fontSize = Math.round(previewNum(s.fontSize, 34, 80, defaultFontSize));
   const sample = Array.from(
     String(scene?.bullets?.[0] || scene?.kicker || scene?.title || "字幕位置预览"),
   ).slice(0, 16).join("");
-  let x = PREVIEW_W / 2 + offsetX;
-  let y = PREVIEW_H - 240 + offsetY;
+  let x = cw / 2 + offsetX;
+  let y = ch - defaultMarginV + offsetY;
   let translateX = "-50%";
   let translateY = "-100%";
-  let width = PREVIEW_W - 160;
+  let width = cw - 160;
   if (placement !== "auto") {
     if (placement === "top") {
-      y = 300 + offsetY;
+      y = Math.round(300 * cm.scaleY) + offsetY;
       translateY = "0";
     } else if (placement === "middle") {
-      y = PREVIEW_H / 2 + offsetY;
+      y = ch / 2 + offsetY;
       translateY = "-50%";
     } else {
-      y = PREVIEW_H - 270 + offsetY;
+      y = ch - Math.round(270 * cm.scaleY) + offsetY;
       translateY = "-100%";
     }
   } else {
     const avatar = layout?.avatar;
     const hasAvatar = layout?.mode !== "none" && Boolean(avatar && avatar.src);
     if (hasAvatar && layout.avoid !== false) {
-      const w = Math.max(0, Math.min(PREVIEW_W, (Number(avatar.width) || 0.34) * PREVIEW_W));
+      const w = Math.max(0, Math.min(cw, (Number(avatar.width) || 0.34) * cw));
       const h = w / previewShapeAspect(avatar.shape || "rounded", Number(avatar.aspect) || 0.75);
-      const cx = Math.min(PREVIEW_W, Math.max(0, (Number(avatar.x) || 0.5) * PREVIEW_W));
-      const cy = Math.min(PREVIEW_H, Math.max(0, (Number(avatar.y) || 0.76) * PREVIEW_H));
+      const cx = Math.min(cw, Math.max(0, (Number(avatar.x) || 0.5) * cw));
+      const cy = Math.min(ch, Math.max(0, (Number(avatar.y) || 0.76) * ch));
       const gap = Math.max(0, Number(layout.gap) || 0);
       if (Math.abs((Number(avatar.x) || 0.5) - 0.5) < 0.09) {
         const top = Math.max(0, cy - h / 2);
-        const marginV = Math.max(240, Math.min(PREVIEW_H * 0.62, PREVIEW_H - top + gap));
-        y = PREVIEW_H - marginV + offsetY;
+        const marginV = Math.max(defaultMarginV, Math.min(ch * 0.62, ch - top + gap));
+        y = ch - marginV + offsetY;
         translateY = "-100%";
       } else {
         const left = cx - w / 2;
         const right = cx + w / 2;
-        const edge = (Number(avatar.x) || 0.5) > 0.5 ? left : PREVIEW_W - right;
+        const edge = (Number(avatar.x) || 0.5) > 0.5 ? left : cw - right;
         x = Math.round(edge / 2) + 9 + offsetX;
         y = Math.round(cy) + offsetY;
         translateX = align === "left" ? "0" : align === "right" ? "-100%" : "-50%";
@@ -2619,82 +3462,469 @@ function previewSubtitle(layout, scene) {
     esc(sample) + "</div>";
 }
 
-function previewMasthead(pal) {
+function previewMasthead(pal, { hideTagline = false, layout = uiLayout(), cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height) } = {}) {
+  const cw = cm.width;
   const copy = previewSeriesCopy();
   const look = previewLook();
-  const fit = previewTitleLines(copy.title, PREVIEW_W - PREVIEW_SIDE * 2 - 36, 140, 64);
-  if (!fit) return "";
-  const { lines, size } = fit;
+  const m = layout?.masthead || {};
+  const tb = layout?.titleBar || {};
+  const mScale = clampNumber(m.scale, 0.5, 1.8, 1);
+  const mOffX = Math.round(clampNumber(m.offsetX, -320, 320, 0));
+  const mOffY = Math.round(clampNumber(m.offsetY, -120, 480, 0));
+  const tbScale = clampNumber(tb.scale, 0.5, 1.8, 1);
+  const tbOffX = Math.round(clampNumber(tb.offsetX, -320, 320, 0));
+  const tbOffY = Math.round(clampNumber(tb.offsetY, -280, 360, 0));
+  const fit = previewTitleLines(copy.title, Math.max(240, cw - cm.side * 2 - 36), cm.mastheadMaxSize, cm.mastheadMinSize, {
+    hardMinSize: 28,
+    maxHeight: cm.mastheadMaxHeight,
+    lineHeight: 1.06,
+    letterSpacing: look.track || 0,
+    maxLines: 3,
+    preferSingleMaxUnits: cm.isLandscape ? 14 : 8,
+    maxUnitsPerLine: cm.isLandscape ? 18 : 11,
+  });
+  if (!fit || !fit.lines.length) return "";
+  const lines = fit.lines;
+  const size = Math.max(24, Math.round(fit.size * mScale));
   const centered = look.align === "center";
-  const barHeight = Math.round(size * 1.02 * lines.length + (lines.length > 1 ? 4 : 0));
+  const barHeight = Math.round(size * 1.06 * lines.length + (lines.length > 1 ? 6 : 0));
   const titleHtml = lines
     .map(
       (line, i) =>
-        '<div style="font-family:' + look.display + ";font-size:" + size + 'px;line-height:1.02;font-weight:' + look.weight +
+        '<div style="font-family:' + look.display + ";font-size:" + size + "px;line-height:1.06;font-weight:" + look.weight +
         ";letter-spacing:" + look.track + "px;text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" +
-        (i === 0 ? pal.ink : pal.accent) + ";white-space:nowrap;text-align:" + (centered ? "center" : "left") +
-        ";text-shadow:0 4px 26px rgba(0," + (i === 0 ? "0,0,0,0.55)" : "0,0,0,0.5)") +
+        (i === 0 ? pal.ink : pal.accent) + ";white-space:normal;overflow-wrap:anywhere;text-align:" + (centered ? "center" : "left") +
+        ";text-shadow:0 4px 26px rgba(0," + (i === 0 ? "0,0,0.55)" : "0,0,0.5)") +
         '">' + esc(line) + "</div>",
     )
     .join("");
+  const tagFit = !hideTagline && copy.tagline
+    ? previewTitleLines(copy.tagline, cw - cm.side * 2, cm.mastheadTagMaxSize, cm.mastheadTagMinSize, {
+        hardMinSize: 18,
+        maxHeight: Math.round(120 * Math.max(0.7, cm.scaleY)),
+        lineHeight: 1.3,
+        letterSpacing: (look.track || 0) + 3,
+        maxLines: 3,
+        preferSingleMaxUnits: cm.isLandscape ? 28 : 18,
+        maxUnitsPerLine: cm.isLandscape ? 36 : 24,
+      })
+    : null;
+  const tagSize = tagFit ? Math.max(16, Math.round(tagFit.size * tbScale)) : 28;
+  const tagHtml = tagFit?.lines?.length
+    ? '<div style="position:absolute;left:' + (cm.side + tbOffX) + "px;width:" + (cw - cm.side * 2) + "px;top:" +
+      (cm.mastheadTop + mOffY + barHeight + (centered ? 46 : 22) + tbOffY) + "px;font-family:" + look.display + ";font-size:" + tagSize +
+      "px;line-height:1.3;letter-spacing:" + (look.track + 3) + "px;text-transform:" + (look.upper ? "uppercase" : "none") +
+      ";font-weight:500;color:" + pal.inkDim + ";text-align:" + (centered ? "center" : "left") + ';overflow-wrap:anywhere">' +
+      tagFit.lines.map((row) => "<div>" + esc(row) + "</div>").join("") + "</div>"
+    : "";
+  const cornerTop = cm.mastheadTop + mOffY + Math.round(86 * Math.max(0.65, cm.scaleY));
   const corner =
     look.marker === "square"
-      ? '<div style="position:absolute;right:0;top:86px;width:14px;height:14px;background:' + pal.accent + ';opacity:0.9"></div>'
+      ? '<div style="position:absolute;right:' + cm.side + "px;top:" + cornerTop + 'px;width:14px;height:14px;background:' + pal.accent + ';opacity:0.9"></div>'
       : look.marker === "dot"
-        ? '<div style="position:absolute;right:0;top:86px;width:14px;height:14px;border-radius:50%;background:' + pal.accent + ';opacity:0.9"></div>'
+        ? '<div style="position:absolute;right:' + cm.side + "px;top:" + cornerTop + 'px;width:14px;height:14px;border-radius:50%;background:' + pal.accent + ';opacity:0.9"></div>'
         : look.marker === "bracket"
-          ? '<div style="position:absolute;right:0;top:74px;font-family:' + look.display + ";font-size:34px;font-weight:700;color:" + pal.accent + '">]</div>'
-          : '<div style="position:absolute;right:0;top:86px;width:' + (look.marker === "bar" ? 26 : 12) + "px;height:" + (look.marker === "bar" ? 4 : 12) + 'px;' + (look.marker === "diamond" ? "transform:rotate(45deg);" : "") + "background:" + pal.accent + ';opacity:0.9"></div>';
+          ? '<div style="position:absolute;right:' + cm.side + "px;top:" + (cornerTop - 12) + "px;font-family:" + look.display + ";font-size:34px;font-weight:700;color:" + pal.accent + '">]</div>'
+          : '<div style="position:absolute;right:' + cm.side + "px;top:" + cornerTop + "px;width:" + (look.marker === "bar" ? 26 : 12) + "px;height:" + (look.marker === "bar" ? 4 : 12) + 'px;' + (look.marker === "diamond" ? "transform:rotate(45deg);" : "") + "background:" + pal.accent + ';opacity:0.9"></div>';
   const lead = centered
     ? '<div style="width:88px;height:' + (look.radius > 0 ? 8 : 6) + 'px;border-radius:' + (look.radius > 0 ? 999 : 0) + 'px;background:' + pal.accent + ";box-shadow:0 0 22px " + pal.accent + '44"></div>'
     : '<div style="flex:none;width:6px;height:' + barHeight + 'px;margin-top:8px;border-radius:' + (look.radius > 0 ? 3 : 0) + 'px;background:linear-gradient(180deg,' + pal.accent + "," + pal.accent + '66 78%,transparent);box-shadow:0 0 22px ' + pal.accent + '44"></div>';
-  return '<div style="position:absolute;left:' + PREVIEW_SIDE + "px;right:" + PREVIEW_SIDE + 'px;top:76px;z-index:60;pointer-events:none">' +
-    '<div style="display:flex;' + (centered ? "flex-direction:column;align-items:center;gap:18px" : "gap:30px") + '">' +
+  return '<div style="position:absolute;inset:0;z-index:60;pointer-events:none">' +
+    '<div style="position:absolute;left:' + (cm.side + mOffX) + "px;width:" + (cw - cm.side * 2) + "px;top:" + (cm.mastheadTop + mOffY) + 'px;display:flex;' + (centered ? "flex-direction:column;align-items:center;gap:18px" : "gap:30px") + '">' +
       lead +
-      '<div style="min-width:0;text-align:' + (centered ? "center" : "left") + '">' + titleHtml + '</div>' +
+      '<div style="min-width:0;max-width:100%;flex:1;text-align:' + (centered ? "center" : "left") + '">' + titleHtml + '</div>' +
     '</div>' +
-    (copy.tagline
-      ? '<div style="position:absolute;left:0;right:0;top:' + (barHeight + (centered ? 54 : 24)) + 'px;font-family:' + look.display + ";font-size:28px;line-height:1.2;letter-spacing:" + (look.track + 3) + "px;text-transform:" + (look.upper ? "uppercase" : "none") + ";font-weight:500;color:" + pal.inkDim + ";text-align:" + (centered ? "center" : "left") + '">' + esc(copy.tagline) + '</div>'
-      : "") +
+    tagHtml +
     corner +
   '</div>';
 }
 
-function previewTitleBar(scene, pal) {
+function previewTitleBar(scene, pal, hasPhoto = true, { layout = uiLayout(), boxW = 948, boxLeft = 66, cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height) } = {}) {
   const text = String(scene?.title || "").trim();
   if (!text) return "";
   const look = previewLook();
+  const tb = layout?.titleBar || {};
+  const tbScale = clampNumber(tb.scale, 0.5, 1.8, 1);
+  const tbOffX = Math.round(clampNumber(tb.offsetX, -320, 320, 0));
+  const tbOffY = Math.round(clampNumber(tb.offsetY, -280, 360, 0));
   const centered = look.align === "center";
-  const fit = previewTitleLines(text, 948, 54, 34);
-  const size = fit?.size ?? 34;
+  const fit = previewTitleLines(text, boxW, Math.round(70 * Math.max(0.76, cm.scaleY)), Math.round(32 * Math.max(0.78, cm.scaleY)), {
+    hardMinSize: 24,
+    maxHeight: Math.round(168 * Math.max(0.7, cm.scaleY)),
+    lineHeight: 1.2,
+    letterSpacing: look.track || 0,
+    maxLines: 3,
+    preferSingleMaxUnits: cm.isLandscape ? 16 : 11,
+    maxUnitsPerLine: cm.isLandscape ? 20 : 14,
+  });
+  const size = Math.max(22, Math.round((fit?.size ?? 38) * tbScale));
   const linesHtml = (fit?.lines || [text])
-    .map((line) => '<div style="white-space:nowrap">' + esc(line) + "</div>")
+    .map((line) => '<div style="overflow-wrap:anywhere">' + esc(line) + "</div>")
     .join("");
-  return '<div style="position:absolute;left:0;top:0;width:' + PREVIEW_W + "px;height:640px;overflow:hidden;z-index:20;background:linear-gradient(180deg," + pal.bg + "F2 0%," + pal.bg + "DE 42%," + pal.bg + "A8 68%," + pal.bg + "52 86%," + pal.bg + '00 100%)">' +
-    '<div style="position:absolute;left:' + PREVIEW_SIDE + "px;top:500px;width:948px;display:flex;align-items:center;justify-content:" + (centered ? "center" : "flex-start") + '">' +
-      '<div style="font-family:' + look.display + ";font-size:" + size + "px;line-height:1.22;letter-spacing:" + look.track + "px;font-weight:" + look.weight + ";text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" + pal.ink + ";width:100%;text-align:" + (centered ? "center" : "left") + ';display:flex;flex-direction:column;justify-content:center;overflow:hidden;text-shadow:0 3px 22px rgba(0,0,0,0.5)">' + linesHtml + '</div>' +
+  const bgCss = hasPhoto
+    ? "none"
+    : "linear-gradient(180deg," + pal.bg + "F2 0%," + pal.bg + "DE 42%," + pal.bg + "A8 68%," + pal.bg + "52 86%," + pal.bg + "00 100%)";
+  return '<div style="position:absolute;left:0;top:0;width:' + cm.width + "px;height:" + cm.titleH + "px;overflow:" + (hasPhoto ? "visible" : "hidden") + ";z-index:20;background:" + bgCss + '">' +
+    '<div style="position:absolute;left:' + (boxLeft + tbOffX) + "px;top:" + (cm.titleBarTop + tbOffY) + "px;width:" + boxW + "px;min-height:" + Math.round(165 * Math.max(0.65, cm.scaleY)) + "px;display:flex;align-items:center;justify-content:" + (centered ? "center" : "flex-start") + '">' +
+      '<div style="font-family:' + look.display + ";font-size:" + size + "px;line-height:1.2;letter-spacing:" + look.track + "px;font-weight:" + look.weight + ";text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" + pal.ink + ";width:100%;max-width:" + boxW + "px;text-align:" + (centered ? "center" : "left") + ';display:flex;flex-direction:column;justify-content:center;text-shadow:0 4px 26px rgba(0,0,0,0.68)">' + linesHtml + '</div>' +
     '</div>' +
   '</div>';
 }
 
+const previewStrip = (text) => String(text || "").replace(/[“”"]/g, "").replace(/[。！？!?]+$/g, "").trim();
+
+const previewFitTextSize = (text, min, max, availWidth = 900, targetLines = 2, hardMin = 22) => {
+  const clean = previewStrip(text);
+  const rawLines = clean
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!rawLines.length) return max;
+  const unitOf = typeof window !== "undefined" && window.OdTitleBreak ? window.OdTitleBreak.textUnits : previewTextUnits;
+  const lineMaxUnits = Math.max(1, ...rawLines.map((line) => unitOf(line)));
+  const maxFitSingleLine = Math.floor(availWidth / (lineMaxUnits * 1.08));
+  if (targetLines <= 1 || rawLines.length > 1) {
+    return Math.max(hardMin, Math.min(max, maxFitSingleLine));
+  }
+  const perLineUnits = Math.max(1, lineMaxUnits / targetLines);
+  const est = Math.floor(availWidth / (perLineUnits * 1.08));
+  const softMinBounded = Math.max(min, Math.min(max, est));
+  const singleSafe = Math.max(hardMin, Math.min(max, Math.floor(availWidth / (Math.min(lineMaxUnits, perLineUnits * 1.35) * 1.08))));
+  return Math.max(hardMin, Math.min(softMinBounded, Math.max(hardMin, singleSafe)));
+};
+
+const previewDensityScale = (items, zoneHeight = 780) => {
+  const unitOf = typeof window !== "undefined" && window.OdTitleBreak ? window.OdTitleBreak.textUnits : previewTextUnits;
+  const totalUnits = items.reduce((sum, item) => sum + unitOf(previewStrip(item)), 0);
+  const hFactor = zoneHeight < 520 ? 0.84 : zoneHeight < 620 ? 0.91 : 1;
+  const cFactor = totalUnits > 95 ? 0.84 : totalUnits > 68 ? 0.92 : 1;
+  return Math.max(0.78, Math.min(1, hFactor * cFactor));
+};
+
+function previewItemsOf(scene) {
+  const list = ((scene?.bullets?.length ? scene.bullets : scene?.lines) || []).map(previewStrip).filter(Boolean);
+  return list.length ? list : [previewStrip(scene?.title)].filter(Boolean);
+}
+
+function previewHighlightHtml(text, scene, pal) {
+  const str = String(text || "");
+  const words = (Array.isArray(scene?.emphasis) ? scene.emphasis : [])
+    .map((w) => String(w || "").trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (!str || !words.length) return esc(str);
+  const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "g");
+  let out = "";
+  let cursor = 0;
+  for (const m of str.matchAll(re)) {
+    const idx = m.index ?? 0;
+    if (idx > cursor) out += esc(str.slice(cursor, idx));
+    out += `<span style="color:${pal.accent};font-weight:700;border-bottom:3px solid ${pal.accent};padding-bottom:1px">${esc(m[0])}</span>`;
+    cursor = idx + m[0].length;
+  }
+  if (cursor < str.length) out += esc(str.slice(cursor));
+  return out || esc(str);
+}
+
+function previewStatRows(scene) {
+  const rows = [];
+  if (scene?.number) {
+    rows.push({
+      label: previewStrip(scene.barTitle || scene.title).slice(0, 10),
+      value: String(scene.number),
+      unit: String(scene.unit || ""),
+    });
+  }
+  const re = /(\d+(?:\.\d+)?)\s*(%|％|倍|亿|万|年|个月|台|个|小时|分钟|天|周|页|条|人|次)/g;
+  const corpus = [...(scene?.bullets || []), ...(scene?.lines || []), ...(scene?.emphasis || [])].join("，");
+  for (const clause of corpus.split(/[，,、；;。]/)) {
+    const m = clause.match(re);
+    if (!m) continue;
+    const value = m[1];
+    const unit = m[2] === "％" ? "%" : m[2];
+    if (rows.some((r) => r.value === value && r.unit === unit)) continue;
+    const label = previewStrip(clause.replace(m[0], "")).slice(0, 10) || "数据";
+    rows.push({ label, value, unit });
+    if (rows.length >= 3) break;
+  }
+  return rows;
+}
+
+function previewPlotGrid(pal, cm = previewCanvasMetrics(previewCanvasSpec().width, previewCanvasSpec().height)) {
+  const cwTotal = cm.width;
+  const cols = [0.16, 0.1, 0.13, 0.09, 0.14, 0.11, 0.12];
+  const rows = [0.3, 0.36, 0.34];
+  const h = Math.round(cm.height * 0.62);
+  let x = 0;
+  let rects = "";
+  let idx = 0;
+  for (const cw of cols) {
+    let y = 0;
+    for (const rh of rows) {
+      const fill = idx === 12 ? pal.accentSoft : "rgba(255,255,255,0.018)";
+      const op = idx === 12 ? 0.42 : 0.16;
+      rects += `<rect x="${x + 6}" y="${y + 6}" width="${cwTotal * cw - 12}" height="${h * rh - 12}" rx="8" fill="${fill}" stroke="${pal.accent}" stroke-opacity="${op}" stroke-width="1.5"/>`;
+      y += h * rh;
+      idx += 1;
+    }
+    x += cwTotal * cw;
+  }
+  return `<div style="position:absolute;left:0;top:0;width:${cwTotal}px;height:${h}px;overflow:hidden"><svg width="${cwTotal}" height="${h}"><rect x="0" y="0" width="${cwTotal}" height="${h}" fill="${pal.bg}"/>${rects}</svg><div style="position:absolute;inset:0;background:linear-gradient(180deg,transparent 18%,${pal.bg}38 34%,${pal.bg}80 50%,${pal.bg}B8 64%,${pal.bg}D9 78%,${pal.bg}E8 92%)"></div></div>`;
+}
+
+const previewIsLightHex = (hex) => {
+  const clean = String(hex || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 160;
+};
+
+const previewSoftCardBg = (pal) =>
+  previewIsLightHex(pal?.bg) ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.10)";
+
+function previewVariantBody(scene, pal, look, geom = {}) {
+  const variant = String(scene?.variant || "");
+  const items = previewItemsOf(scene);
+  const hl = (t) => previewHighlightHtml(t, scene, pal);
+  const rad = look.radius || 0;
+  const boxW = Math.max(360, Number(geom.boxW) || 948);
+  const boxH = Math.max(320, Number(geom.boxH) || 780);
+  const ds = previewDensityScale(items, boxH);
+  const cardBg = previewSoftCardBg(pal);
+
+  if (variant === "hero-backdrop") {
+    const shownItems = items.slice(0, 2);
+    const hDs = previewDensityScale(shownItems, boxH);
+    const availW = Math.max(360, boxW - 42);
+    const titleFit = previewTitleLines(scene.title, boxW, 82, 52, {
+      hardMinSize: 30,
+      maxHeight: 320,
+      lineHeight: 1.18,
+      letterSpacing: look.track || 0,
+      maxLines: 3,
+      preferSingleMaxUnits: 10,
+      maxUnitsPerLine: 13,
+    });
+    const tLines = (titleFit?.lines || [previewStrip(scene.title)]).map((row) => `<div style="overflow-wrap:anywhere">${esc(row)}</div>`).join("");
+    return `<div style="width:100%">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px"><div style="width:34px;height:3px;background:${pal.accent}"></div><div style="font-size:32px;letter-spacing:6px;font-weight:600;color:${pal.accent}">${esc(scene.barTitle || scene.kicker || "")}</div></div>
+      <div style="font-family:${look.display};font-size:${titleFit?.size || 62}px;line-height:1.18;font-weight:900;color:${pal.ink};text-shadow:0 6px 30px rgba(0,0,0,0.55)">${tLines}</div>
+      <div style="width:96px;height:4px;background:${pal.accent};margin:24px 0"></div>
+      <div style="display:flex;flex-direction:column;gap:16px">${shownItems.map((t, i) => {
+        const bodySize = Math.round((i === 0 ? previewFitTextSize(t, 44, 52, availW, 2, 34) : previewFitTextSize(t, 40, 46, availW, 2, 32)) * hDs);
+        return `<div style="display:flex;gap:12px;align-items:flex-start">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${bodySize}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 600 : 400};overflow-wrap:break-word">${hl(t)}</div></div>`;
+      }).join("")}</div>
+    </div>`;
+  }
+  if (variant === "hero-mask" || variant === "reveal-split") {
+    const kw = previewStrip((scene.emphasis && scene.emphasis[0]) || (variant === "hero-mask" ? scene.barTitle : "") || scene.title);
+    const support = scene.bullets?.[0] || scene.lines?.[0] || previewStrip(scene.title);
+    const kwSize = variant === "hero-mask" ? previewFitTextSize(kw, 56, 132, boxW, 1, 36) : previewFitTextSize(kw, 48, 92, boxW, 1, 34);
+    return `<div style="width:100%;text-align:center;display:flex;flex-direction:column;align-items:center">
+      <div style="font-family:${look.display};font-size:${kwSize}px;line-height:1.1;font-weight:900;color:${pal.accent};max-width:100%;overflow-wrap:anywhere;text-shadow:0 4px 26px rgba(0,0,0,0.5)">${esc(kw)}</div>
+      <div style="width:92px;height:4px;background:${pal.accent};border-radius:2px;margin:24px 0"></div>
+      <div style="font-size:42px;line-height:1.5;color:${pal.inkDim};max-width:${Math.min(840, boxW)}px;overflow-wrap:break-word">${hl(support)}</div>
+    </div>`;
+  }
+  if (variant === "hero-split") {
+    const lead = previewStrip(scene.number || scene.emphasis?.[0] || scene.bullets?.[0] || scene.title);
+    const rest = items.filter((t) => t !== lead).slice(0, 3);
+    const leftW = Math.min(320, Math.round(boxW * 0.34));
+    const leadSize = previewFitTextSize(lead, 40, 74, leftW, 2, 30);
+    const rDs = previewDensityScale(rest, boxH);
+    return `<div style="display:flex;gap:26px;width:100%;align-items:flex-start">
+      <div style="flex:0 0 ${leftW}px;min-width:0"><div style="width:54px;height:3px;background:${pal.accent};margin-bottom:16px"></div><div style="font-family:${look.display};font-size:${leadSize}px;line-height:1.18;font-weight:900;color:${pal.accent};overflow-wrap:anywhere">${esc(lead)}</div></div>
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px">${rest.map((t, i) => `<div style="display:flex;gap:12px;align-items:flex-start">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${Math.round(42 * rDs)}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>
+    </div>`;
+  }
+  if (variant === "stat-row") {
+    const rows = previewStatRows(scene).slice(0, 3);
+    const shownBullets = (scene.bullets || []).slice(0, 2);
+    const bDs = previewDensityScale(shownBullets, boxH);
+    const availW = Math.max(360, boxW - 42);
+    return `<div style="display:flex;gap:14px;width:100%;align-items:stretch">${rows.map((r, i) => {
+      const len = Array.from(`${String(r.value || "")}${String(r.unit || "")}`).length;
+      const valSize = len <= 4 ? 92 : len <= 6 ? 70 : len <= 8 ? 54 : 44;
+      const unitSize = len <= 4 ? 40 : 28;
+      return `<div style="flex:1 1 0;min-width:0;overflow:hidden;padding:24px 14px;text-align:center;text-shadow:0 2px 18px rgba(0,0,0,0.75)"><div style="font-size:32px;line-height:1.3;color:${pal.ink};letter-spacing:2px;overflow-wrap:anywhere">${esc(r.label)}</div><div style="margin-top:10px;font-family:${look.display};font-size:${valSize}px;font-weight:${look.weight};color:${i === 0 ? pal.accent : pal.ink};line-height:1.06;overflow-wrap:anywhere">${esc(r.value)}${r.unit ? `<span style="font-size:${unitSize}px;margin-left:4px">${esc(r.unit)}</span>` : ""}</div></div>`;
+    }).join("")}</div>${shownBullets.length ? `<div style="margin-top:30px;display:flex;flex-direction:column;gap:14px;width:100%">${shownBullets.map((t, i) => `<div style="display:flex;gap:12px;align-items:flex-start">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${Math.round(previewFitTextSize(t, 40, 48, availW, 2, 32) * bDs)}px;line-height:1.5;color:${pal.inkDim};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>` : ""}`;
+  }
+  if (variant === "stat-hero" || variant === "progress") {
+    const num = String(scene.number || previewStatRows(scene)[0]?.value || "—");
+    const unit = String(scene.unit || previewStatRows(scene)[0]?.unit || "");
+    const numSize = variant === "progress"
+      ? previewFitTextSize(num, 110, 174, Math.round(boxW * 0.68), 1, 88)
+      : previewFitTextSize(num, 120, 196, Math.round(boxW * 0.7), 1, 90);
+    const unitSize = Math.round((variant === "progress" ? 56 : 60) * Math.min(1, numSize / 155));
+    const shownBullets = (variant === "progress" ? items : (scene.bullets || [])).slice(0, 2);
+    const bDs = previewDensityScale(shownBullets, boxH);
+    const availW = Math.max(360, boxW - 42);
+    const subRows = variant === "stat-hero" ? previewStatRows(scene).filter((r) => r.value !== num).slice(0, 2) : [];
+    const bar = variant === "progress" ? `<div style="margin:24px 0;width:100%;height:24px;background:${pal.line};border-radius:${rad > 0 ? 12 : 0}px;overflow:hidden"><div style="width:76%;height:100%;background:linear-gradient(90deg,${pal.accent}66,${pal.accent})"></div></div>` : `<div style="width:100%;height:3px;background:linear-gradient(90deg,${pal.accent},${pal.line});margin:28px 0"></div>`;
+    const bodyList = subRows.length
+      ? subRows.map((row) => `<div style="display:flex;align-items:baseline;gap:12px"><div style="font-family:${look.display};font-size:${Math.round(44 * bDs)}px;font-weight:800;color:${pal.ink};flex-shrink:0">${esc(row.value)}<span style="font-size:${Math.round(28 * bDs)}px;color:${pal.inkDim};margin-left:4px">${esc(row.unit)}</span></div><div style="font-size:${Math.round(36 * bDs)}px;color:${pal.inkDim};min-width:0;overflow-wrap:break-word">${esc(row.label)}</div></div>`).join("")
+      : shownBullets.map((t, i) => {
+          const bSize = variant === "progress" ? Math.round(previewFitTextSize(t, 40, 46, availW, 2, 32) * bDs) : Math.round(42 * bDs);
+          return `<div style="display:flex;gap:12px;align-items:flex-start">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${bSize}px;line-height:1.5;color:${pal.inkDim};overflow-wrap:break-word">${hl(t)}</div></div>`;
+        }).join("");
+    return `<div style="width:100%"><div style="display:flex;align-items:flex-end;gap:14px"><div style="font-family:${look.display};font-size:${numSize}px;line-height:0.9;font-weight:900;color:${pal.accent};letter-spacing:-5px">${esc(num)}</div>${unit ? `<div style="font-family:${look.display};font-size:${unitSize}px;font-weight:800;color:${pal.ink};padding-bottom:14px">${esc(unit)}</div>` : ""}</div>${bar}<div style="display:flex;flex-direction:column;gap:16px">${bodyList}</div></div>`;
+  }
+  if (variant === "bars") {
+    const rows = previewStatRows(scene).slice(0, 3);
+    const bDs = previewDensityScale(rows.map((r) => r.label), boxH);
+    const max = Math.max(1, ...rows.map((r) => Number.parseFloat(r.value) || 0));
+    return `<div style="width:100%">${rows.map((r, i) => {
+      const pct = Math.min(100, Math.max(10, ((Number.parseFloat(r.value) || 0) / max) * 100));
+      const hi = i === 0;
+      return `<div style="margin-bottom:32px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px"><div style="flex:1;min-width:0;font-size:${Math.round(38 * bDs)}px;color:${hi ? pal.ink : pal.inkDim};font-weight:${hi ? 700 : 500};overflow-wrap:break-word">${esc(r.label)}</div><div style="flex-shrink:0;font-family:${look.display};font-size:${Math.round(50 * bDs)}px;font-weight:800;color:${hi ? pal.accent : pal.ink}">${esc(r.value)}<span style="font-size:${Math.round(28 * bDs)}px;color:${pal.inkDim};margin-left:3px">${esc(r.unit)}</span></div></div><div style="width:100%;height:${hi ? 28 : 20}px;background:${pal.line};border-radius:${rad}px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${hi ? `linear-gradient(90deg,${pal.accent}88,${pal.accent})` : pal.inkFaint}"></div></div></div>`;
+    }).join("")}</div>`;
+  }
+  if (variant === "compare-split") {
+    const left = items[0] || previewStrip(scene.title);
+    const right = items[1] || items[0] || "";
+    const colW = Math.max(200, Math.floor((boxW - 3) / 2) - 52);
+    const cDs = previewDensityScale([left, right], boxH);
+    return `<div style="display:flex;width:100%;gap:3px">${[left, right].map((t, i) => {
+      const acc = i === 1;
+      const colSize = Math.round(previewFitTextSize(t, 34, 44, colW, 3, 26) * cDs);
+      return `<div style="flex:1 1 0;min-width:0;min-height:300px;padding:30px 24px;background:${cardBg};border-top:3px solid ${acc ? pal.accent : pal.line};display:flex;flex-direction:column;gap:16px"><div style="font-family:${look.display};font-size:30px;font-weight:800;letter-spacing:4px;color:${acc ? pal.accent : pal.inkFaint}">${i === 0 ? "A" : "B"}</div><div style="font-size:${colSize}px;line-height:1.48;color:${acc ? pal.ink : pal.inkDim};font-weight:${acc ? 700 : 500};overflow-wrap:anywhere">${hl(t)}</div></div>`;
+    }).join("")}</div>`;
+  }
+  if (variant === "compare-stack") {
+    const sides = items.length >= 2 ? items.slice(0, 2) : [previewStrip(scene.title), items[0] || ""];
+    const cDs = previewDensityScale(sides, boxH);
+    return `<div style="display:flex;flex-direction:column;gap:20px;width:100%">${sides.map((t, i) => {
+      const acc = i === 1;
+      const size = Math.round(previewFitTextSize(t, 36, 44, Math.max(300, boxW - 140), 2, 28) * cDs);
+      return `<div style="background:${cardBg};border:1.5px solid ${acc ? `${pal.accent}66` : pal.line};border-left:5px solid ${acc ? pal.accent : pal.inkFaint};border-radius:${rad}px;padding:26px 26px;display:flex;gap:18px;align-items:center"><div style="flex:0 0 52px;font-family:${look.display};font-size:36px;font-weight:800;color:${acc ? pal.accent : pal.inkFaint}">${i === 0 ? "A" : "B"}</div><div style="flex:1;min-width:0;font-size:${size}px;line-height:1.45;color:${acc ? pal.ink : pal.inkDim};font-weight:${acc ? 700 : 500};overflow-wrap:break-word">${hl(t)}</div></div>`;
+    }).join("")}</div>`;
+  }
+  if (variant === "timeline") {
+    const list = items.slice(0, 3);
+    const tDs = previewDensityScale(list, boxH);
+    const textW = Math.max(360, boxW - 84);
+    const dotRadius = rad > 0 ? "50%" : "3px";
+    const dotTransform = rad > 0 ? "" : "transform:rotate(45deg);";
+    return `<div style="width:100%;position:relative;padding-left:52px;display:flex;flex-direction:column;gap:24px"><div style="position:absolute;left:16px;top:26px;bottom:26px;width:4px;background:linear-gradient(180deg,${pal.accent},${pal.line});border-radius:2px"></div>${list.map((t, i) => {
+      const itemSize = Math.round(previewFitTextSize(t, 40, i === 0 ? 48 : 44, textW, 2, 32) * tDs);
+      const dotShadow = i === 0 ? `box-shadow:0 0 18px ${pal.accent}88;` : "";
+      return `<div style="position:relative"><div style="position:absolute;left:-45px;top:50%;width:22px;height:22px;margin-top:-11px;border-radius:${dotRadius};${dotTransform}background:${i === 0 ? pal.accent : pal.bg};border:3px solid ${i === 0 ? pal.accent : pal.inkFaint};${dotShadow}"></div><div style="padding:22px 26px;background:${cardBg};border:1px solid ${i === 0 ? `${pal.accent}66` : pal.line};border-left:4px solid ${i === 0 ? pal.accent : pal.inkFaint};border-radius:${rad}px"><div style="font-size:${itemSize}px;line-height:1.44;font-weight:${i === 0 ? 700 : 500};color:${i === 0 ? pal.ink : pal.inkDim};text-shadow:0 2px 14px rgba(0,0,0,0.65);overflow-wrap:break-word">${hl(t)}</div></div></div>`;
+    }).join("")}</div>`;
+  }
+  if (variant === "steps") {
+    const list = items.slice(0, 3);
+    const sDs = previewDensityScale(list, boxH);
+    const stepW = Math.max(320, boxW - 64);
+    return `<div style="position:relative;width:100%;padding-left:54px"><div style="position:absolute;left:20px;top:24px;bottom:20px;width:2px;background:linear-gradient(180deg,${pal.accent},${pal.line})"></div>${list.map((t, i) => `<div style="position:relative;padding-bottom:34px"><div style="position:absolute;left:-43px;top:16px;width:20px;height:20px;border-radius:50%;background:${i === 0 ? pal.accent : pal.bg};border:3px solid ${i === 0 ? pal.accent : pal.inkFaint}"></div><div style="font-size:${Math.round(previewFitTextSize(t, 40, 46, stepW, 2, 30) * sDs)}px;line-height:1.48;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 700 : 500};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
+  }
+  if (variant === "list-stack" || variant === "reveal-stack") {
+    const isStack = variant === "list-stack";
+    const list = items.slice(0, 3);
+    const lDs = previewDensityScale(list, boxH);
+    return `<div style="width:100%;display:flex;flex-direction:column">${list.map((t, i) => `<div style="display:flex;gap:16px;align-items:flex-start;padding:${isStack ? 28 : 22}px 0;border-bottom:1px solid ${pal.line}">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 18)}<div style="flex:1;min-width:0;font-size:${Math.round((i === 0 ? (isStack ? 48 : 52) : (isStack ? 40 : 42)) * lDs)}px;line-height:1.44;font-weight:${i === 0 ? (isStack ? 700 : 800) : 500};color:${i === 0 ? pal.ink : pal.inkDim};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
+  }
+  if (variant === "list-cards") {
+    const list = items.slice(0, 3);
+    const lDs = previewDensityScale(list, boxH);
+    const cardTextW = Math.max(340, boxW - 108);
+    return `<div style="display:flex;flex-direction:column;gap:18px;width:100%">${list.map((t, i) => `<div style="display:flex;align-items:center;gap:18px;background:${cardBg};border:1px solid ${i === 0 ? `${pal.accent}66` : pal.line};border-radius:${rad}px;padding:26px 28px">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 0)}<div style="flex:1;min-width:0;font-size:${Math.round((i === 0 ? previewFitTextSize(t, 42, 48, cardTextW, 2, 30) : previewFitTextSize(t, 38, 44, cardTextW, 2, 28)) * lDs)}px;line-height:1.45;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 700 : 500};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
+  }
+  if (variant === "list-chips") {
+    return `<div style="display:flex;gap:18px;flex-wrap:wrap;width:100%">${items.slice(0, 4).map((t, i) => `<div style="padding:18px 30px;border-radius:${rad}px;border:1.5px solid ${i === 0 ? pal.accent : pal.line};background:${cardBg};color:${i === 0 ? pal.accent : pal.inkDim};font-size:38px;font-weight:600;max-width:100%;overflow-wrap:anywhere">${esc(t)}</div>`).join("")}</div>`;
+  }
+  if (variant === "quote-card" || variant === "quote-mask") {
+    const bgTint = variant === "quote-mask" ? `background:${cardBg};border-radius:${rad}px;padding:24px 28px;` : "padding:10px 0 10px 28px;";
+    const shownSub = items.slice(1, 3);
+    const qDs = previewDensityScale([items[0] || "", ...shownSub].filter(Boolean), boxH);
+    const textAvailW = Math.max(360, boxW - 70);
+    const leadSize = Math.round(previewFitTextSize(items[0] || "", 48, 72, textAvailW, 2, 30) * qDs);
+    return `<div style="width:100%;${bgTint}border-left:4px solid ${pal.accent};text-shadow:0 3px 22px rgba(0,0,0,0.78)"><div style="font-family:${look.display};font-size:132px;line-height:0.8;color:${pal.accent};opacity:0.5;font-weight:800">“</div><div style="margin-top:12px;font-family:${look.display};font-size:${leadSize}px;line-height:1.42;font-weight:${look.weight};color:${pal.ink};overflow-wrap:break-word">${hl(items[0] || "")}</div>${shownSub.map((t) => `<div style="margin-top:16px;font-size:${Math.round(previewFitTextSize(t, 38, 48, textAvailW, 2, 30) * qDs)}px;line-height:1.5;color:${pal.inkDim};overflow-wrap:break-word">${hl(t)}</div>`).join("")}</div>`;
+  }
+  if (variant === "location-card") {
+    const list = items.slice(0, 2);
+    const lDs = previewDensityScale(list, boxH);
+    const availW = Math.max(320, boxW - 100);
+    return `<div style="width:100%;background:${cardBg};border:1.5px solid ${pal.line};border-radius:${rad}px;padding:32px 32px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:18px"><div style="width:10px;height:10px;border-radius:5px;background:${pal.accent}"></div><div style="font-size:32px;letter-spacing:5px;font-weight:600;color:${pal.accent}">${esc(scene.barTitle || scene.kicker || "")}</div></div>${list.map((t, i) => `<div style="display:flex;gap:12px;align-items:flex-start;margin-top:${i === 0 ? 0 : 16}px">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${Math.round((i === 0 ? previewFitTextSize(t, 42, 46, availW, 2, 32) : previewFitTextSize(t, 38, 42, availW, 2, 30)) * lDs)}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 700 : 500};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
+  }
+  if (variant === "location-full") {
+    const titleFit = previewTitleLines(scene.title, boxW, 62, 44, {
+      hardMinSize: 28,
+      maxHeight: 240,
+      lineHeight: 1.2,
+      letterSpacing: look.track || 0,
+      maxLines: 3,
+      preferSingleMaxUnits: 12,
+      maxUnitsPerLine: 15,
+    });
+    const tLines = (titleFit?.lines || [previewStrip(scene.title)]).map((row) => `<div style="overflow-wrap:anywhere">${esc(row)}</div>`).join("");
+    const list = items.slice(0, 2);
+    const lDs = previewDensityScale(list, boxH);
+    return `<div style="width:100%"><div style="font-family:${look.display};font-size:${titleFit?.size || 52}px;line-height:1.2;font-weight:900;color:${pal.ink};text-shadow:0 6px 28px rgba(0,0,0,0.6)">${tLines}</div><div style="display:flex;align-items:center;gap:10px;margin:24px 0"><div style="width:8px;height:8px;border-radius:4px;background:${pal.accent}"></div><div style="flex:1;height:1px;background:linear-gradient(90deg,${pal.accent},${pal.line})"></div></div>${list.map((t, i) => `<div style="display:flex;gap:12px;align-items:flex-start;margin-top:${i === 0 ? 0 : 14}px">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${Math.round((i === 0 ? 44 : 40) * lDs)}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 600 : 400};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
+  }
+  if (variant === "closing-cta" || variant === "closing-minimal" || scene.layout === "closing") {
+    const line = previewStrip(scene.lines?.[scene.lines.length - 1] || scene.title);
+    const lineFit = previewTitleLines(line, boxW, 74, 48, {
+      hardMinSize: 28,
+      maxHeight: 300,
+      lineHeight: 1.38,
+      letterSpacing: look.track || 0,
+      maxLines: 3,
+      preferSingleMaxUnits: 12,
+      maxUnitsPerLine: 15,
+    });
+    const lineHtml = (lineFit?.lines || [line]).map((row) => `<div style="overflow-wrap:anywhere">${esc(row)}</div>`).join("");
+    const pills = variant === "closing-minimal" ? "" : `<div style="display:flex;justify-content:center;gap:16px;margin-top:34px;flex-wrap:wrap">${items.slice(0, 2).map((t, i) => `<div style="padding:18px 34px;border-radius:${rad}px;border:1.5px solid ${i === 0 ? pal.accent : pal.line};background:${cardBg};color:${i === 0 ? pal.accent : pal.inkDim};font-size:38px;font-weight:600;max-width:100%;overflow-wrap:anywhere">${esc(t)}</div>`).join("")}</div>`;
+    return `<div style="width:100%;text-align:center"><div style="font-size:32px;letter-spacing:8px;font-weight:600;color:${pal.accent};margin-bottom:22px">${esc(scene.barTitle || scene.kicker || "")}</div><div style="font-family:${look.display};font-size:${lineFit?.size || 52}px;line-height:1.38;font-weight:${look.weight};color:${pal.ink}">${lineHtml}</div><div style="width:120px;height:3px;background:${pal.accent};margin:30px auto 0"></div>${pills}</div>`;
+  }
+  if (variant === "statement-side") {
+    const lead = items[0] || previewStrip(scene.title);
+    const rest = items.slice(1, 3);
+    const shownRight = rest.length ? rest : items.slice(0, 2);
+    const sDs = previewDensityScale([lead, ...shownRight], boxH);
+    const leftW = Math.min(300, Math.round(boxW * 0.34));
+    const rightW = Math.max(260, boxW - leftW - 28);
+    const leftSize = previewFitTextSize(lead, 38, 56, leftW, 2, 28);
+    return `<div style="display:flex;gap:28px;width:100%;align-items:flex-start"><div style="flex:0 0 ${leftW}px;min-width:0"><div style="width:54px;height:3px;background:${pal.accent};margin-bottom:18px"></div><div style="font-family:${look.display};font-size:${leftSize}px;line-height:1.36;font-weight:${look.weight};color:${pal.ink};overflow-wrap:break-word">${hl(lead)}</div></div><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px;padding-top:6px">${shownRight.map((t) => `<div style="font-size:${Math.round(previewFitTextSize(t, 38, 44, rightW, 2, 28) * sDs)}px;line-height:1.55;color:${pal.inkDim};border-bottom:1px solid ${pal.line};padding-bottom:18px;overflow-wrap:break-word">${hl(t)}</div>`).join("")}</div></div>`;
+  }
+  // statement & default
+  const list = items.slice(0, 2);
+  const sDs = previewDensityScale(list, boxH);
+  const availW = Math.max(360, boxW - 36);
+  return `<div style="display:flex;flex-direction:column;width:100%;gap:18px">${list.map((t, i) => `<div style="border-left:3px solid ${i === 0 ? pal.accent : pal.line};padding-left:24px;margin-top:10px;font-size:${i === 0 ? Math.round(previewFitTextSize(t, 48, 66, availW, 2, 30) * sDs) : Math.round(previewFitTextSize(t, 40, 48, availW, 2, 30) * sDs)}px;line-height:1.45;font-weight:${i === 0 ? 700 : 500};color:${i === 0 ? pal.ink : pal.inkDim};text-shadow:0 2px 18px rgba(0,0,0,0.6);overflow-wrap:break-word">${hl(t)}</div>`).join("")}</div>`;
+}
+
 function previewSceneHtml(scene, styleOverride) {
   const pal = previewPalette();
+  const spec = previewCanvasSpec();
+  const cm = previewCanvasMetrics(spec.width, spec.height);
+  const cw = cm.width;
+  const ch = cm.height;
   const material = Boolean(scene && scene.photoSource === "material" && scene.layout !== "closing");
   const style = normalizeSceneLayoutClient(styleOverride || scene?.layoutStyle);
   const preset = material ? style.preset : "full";
   const layout = state.dirty ? uiLayout() : state.motion?.layout || uiLayout();
-  const box = previewSafeBox(layout);
+  const box = previewSafeBox(layout, cm);
+  const topBoxTop = Math.round(cm.titleH * (500 / 590));
   const photoBox = preset === "top"
-    ? { left: 0, top: 500, width: PREVIEW_W, height: 440 }
+    ? { left: 0, top: topBoxTop, width: cw, height: Math.round(440 * Math.max(0.65, cm.scaleY)) }
     : preset === "left"
-      ? { left: 0, top: 500, width: 560, height: 860 }
-      : { left: 0, top: 0, width: PREVIEW_W, height: PREVIEW_H };
-  const contentBottomInset = Math.max(PREVIEW_SAFE_BOTTOM, box.bottom);
-  const contentMinTop = material ? (preset === "full" ? 600 : preset === "top" ? 980 : 660) : 668;
-  const contentMaxTop = Math.max(contentMinTop, PREVIEW_H - contentBottomInset - 200);
+      ? { left: 0, top: topBoxTop, width: cm.materialTopBoxH, height: Math.max(360, ch - topBoxTop - cm.safeBottom) }
+      : { left: 0, top: 0, width: cw, height: ch };
+  const contentBottomInset = Math.max(cm.safeBottom, box.bottom);
+  const contentMinTop = material
+    ? preset === "full"
+      ? cm.materialFullTop
+      : preset === "top"
+        ? cm.materialTopTop
+        : cm.materialLeftTop
+    : cm.textAnchor;
+  const contentMaxTop = Math.max(contentMinTop, ch - contentBottomInset - Math.round(200 * Math.max(0.6, cm.scaleY)));
   const contentTop = contentMinTop + (style.contentY / 100) * (contentMaxTop - contentMinTop);
-  const baseLeft = preset === "left" ? 620 : box.left;
-  const baseWidth = preset === "left" ? PREVIEW_W - box.right - 620 : PREVIEW_W - box.left - box.right;
+  const baseLeft = preset === "left" ? cm.materialLeftSplit : box.left;
+  const baseWidth = preset === "left" ? cw - box.right - cm.materialLeftSplit : cw - box.left - box.right;
   const shift = Math.round((style.contentX / 100) * Math.min(180, baseWidth * 0.22));
   const contentLeft = baseLeft + shift;
   const contentWidth = Math.max(240, baseWidth - shift);
@@ -2704,37 +3934,81 @@ function previewSceneHtml(scene, styleOverride) {
   const bodyOffsetX = Math.round(clampNumber(body.offsetX, -540, 540, 0));
   const bodyOffsetY = Math.round(clampNumber(body.offsetY, -960, 960, 0));
   const bodyWidth = Math.round(clampNumber(body.width, 40, 120, 100));
-  const bodyWrapStyle =
-    "width:" + bodyWidth + "%;transform:translate(" + bodyOffsetX + "px," + bodyOffsetY + "px) scale(" + bodyScale + ");transform-origin:center top;";
+  const look = previewLook();
+  const variant = String(scene?.variant || "");
   const photoUrl = previewPhotoUrl(scene);
+  const noTitleBar = !material && new Set(["hero-backdrop", "hero-mask", "location-full", "closing-cta"]).has(variant);
+  const hasTitleBar = !noTitleBar && Boolean(String(scene?.title || "").trim());
+  const topBound = hasTitleBar ? cm.titleH + 16 : cm.titleBarTop;
+  const availHeight = Math.max(320, ch - contentBottomInset - topBound);
+  const bodyWrapStyle =
+    "width:" +
+    bodyWidth +
+    "%;max-width:100%;box-sizing:border-box;overflow-wrap:break-word;transform:translate(" +
+    bodyOffsetX +
+    "px," +
+    bodyOffsetY +
+    "px) scale(" +
+    bodyScale +
+    ");transform-origin:" +
+    (material ? "center top" : "center center") +
+    ";";
   const photo = photoUrl
     ? '<div style="position:absolute;left:' + photoBox.left + "px;top:" + photoBox.top + "px;width:" + photoBox.width + "px;height:" + photoBox.height + 'px;overflow:hidden;background:' + pal.bgSoft + '">' +
         '<div style="position:absolute;inset:0;background-image:url(\'' + photoUrl + '\');background-size:cover;background-position:' + style.photoX + "% " + style.photoY + "%;transform:scale(" + style.photoScale + ");transform-origin:" + style.photoX + "% " + style.photoY + '%;filter:brightness(1.06) saturate(1.04)"></div>' +
       '</div>'
-    : '<div style="position:absolute;inset:0;background:linear-gradient(155deg,' + pal.bgSoft + "," + pal.bg + ')"></div>';
-  const topScrim = '<div style="position:absolute;inset:0;z-index:2;background:linear-gradient(180deg,' + pal.bg + 'E6 0%,' + pal.bg + 'A8 22%,' + pal.bg + '33 38%,' + pal.bg + '00 52%)"></div>';
-  const bottomScrim = '<div style="position:absolute;inset:0;z-index:3;background:linear-gradient(180deg,' + pal.bg + '00 0%,' + pal.bg + '00 38%,' + pal.bg + '33 52%,' + pal.bg + 'AA 68%,' + pal.bg + 'E6 84%,' + pal.bg + 'F2 100%)"></div>';
-  const look = previewLook();
+    : !material
+      ? previewPlotGrid(pal, cm)
+      : '<div style="position:absolute;inset:0;background:linear-gradient(155deg,' + pal.bgSoft + "," + pal.bg + ')"></div>';
+  const dimScale = !material && scene?.focal === "photo" ? 0.58 : 1;
+  const topScrim = photoUrl
+    ? '<div style="position:absolute;inset:0;z-index:2;opacity:' + dimScale + ';background:linear-gradient(180deg,' + pal.bg + 'E6 0%,' + pal.bg + 'A8 22%,' + pal.bg + '33 38%,' + pal.bg + '00 52%)"></div>'
+    : "";
+  const bottomScrim = photoUrl
+    ? '<div style="position:absolute;inset:0;z-index:3;opacity:' + dimScale + ';background:linear-gradient(180deg,' + pal.bg + '00 0%,' + pal.bg + '00 38%,' + pal.bg + '33 52%,' + pal.bg + 'AA 68%,' + pal.bg + 'E6 84%,' + pal.bg + 'F2 100%)"></div>'
+    : "";
+  const usableW = Math.max(240, cw - box.left - box.right);
+  const titleBarOpacity = !material && scene?.focal === "quote" ? 0.72 : 1;
+  const titleBar = noTitleBar ? "" : `<div style="opacity:${titleBarOpacity}">${previewTitleBar(scene, pal, Boolean(photoUrl), { layout, boxW: usableW, boxLeft: box.left, cm })}</div>`;
+  const copy = previewSeriesCopy();
+  const mastheadMode = ["first", "pin-title", "pin-all"].includes(currentUi().mastheadMode) ? currentUi().mastheadMode : "first";
+  const showMasthead =
+    Boolean(copy.title) &&
+    (mastheadMode !== "first" ||
+      ((scene?.index ?? 0) === 0 &&
+        !(state.motion?.scenes || []).some((sc) => String(sc?.title || "").replace(/[\s，。！？、“”"'：:；;·—\-]/g, "") === String(copy.title).replace(/[\s，。！？、“”"'：:；;·—\-]/g, ""))));
+  const masthead = showMasthead ? previewMasthead(pal, { hideTagline: mastheadMode === "pin-title", layout, cm }) : "";
   const kickerMark = previewMarker(look, pal.accent, 0);
-  const kicker = '<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">' + kickerMark + '<div style="font-family:' + look.display + ";font-size:22px;letter-spacing:" + (look.track + 4) + "px;text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" + pal.accent + ';font-weight:600">' + esc(scene?.kicker || scene?.barTitle || "") + '</div></div>';
-  const bullets = (scene?.bullets || []).slice(0, 3).map((text, i) =>
-    '<div style="display:flex;gap:12px;align-items:flex-start;justify-content:' + justify + ';margin-top:8px">' +
-      previewMarker(look, i === 0 ? pal.accent : pal.inkDim, 14) +
-      '<div style="font-size:' + (preset === "left" ? 27 : 31) + "px;line-height:1.5;font-weight:" + (i === 0 ? 700 : 500) + ";color:" + pal.ink + ";opacity:" + (i === 0 ? 1 : 0.86) + ';text-shadow:0 2px 18px rgba(0,0,0,0.7)">' + esc(text) + '</div>' +
-    '</div>',
-  ).join("");
+  const kicker = scene?.kicker
+    ? '<div style="display:flex;align-items:center;gap:12px;margin-bottom:18px">' + kickerMark + '<div style="font-family:' + look.display + ";font-size:30px;letter-spacing:" + (look.track + 4) + "px;text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" + pal.accent + ';font-weight:600">' + esc(scene.kicker) + '</div></div>'
+    : "";
+  let innerBody = "";
+  if (material) {
+    const bullets = (scene?.bullets || []).slice(0, 3).map((text, i) =>
+      '<div style="display:flex;gap:12px;align-items:flex-start;justify-content:' + justify + ';margin-top:8px">' +
+        previewMarker(look, i === 0 ? pal.accent : pal.inkDim, 14) +
+        '<div style="flex:1;min-width:0;font-size:' + (preset === "left" ? 27 : 31) + "px;line-height:1.5;font-weight:" + (i === 0 ? 700 : 500) + ";color:" + pal.ink + ";opacity:" + (i === 0 ? 1 : 0.86) + ';overflow-wrap:break-word;text-shadow:0 2px 18px rgba(0,0,0,0.7)">' + esc(text) + '</div>' +
+      '</div>',
+    ).join("");
+    innerBody = '<div>' + bullets + '</div>';
+  } else {
+    innerBody = previewVariantBody(scene, pal, look, { boxW: contentWidth, boxH: availHeight });
+  }
+  const containerPosStyle = material
+    ? 'position:absolute;left:' + contentLeft + "px;top:" + contentTop + "px;width:" + contentWidth + "px;z-index:10;display:flex;flex-direction:column;align-items:flex-start;text-align:" + style.contentAlign
+    : 'position:absolute;left:' + contentLeft + "px;top:" + topBound + "px;width:" + contentWidth + "px;height:" + availHeight + "px;z-index:10;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;text-align:" + style.contentAlign;
   return '<div style="position:absolute;inset:0;background:' + pal.bg + '">' +
     photo + topScrim + bottomScrim +
-    previewTitleBar(scene, pal) +
-    previewMasthead(pal) +
-    '<div style="position:absolute;left:' + contentLeft + "px;top:" + contentTop + "px;width:" + contentWidth + "px;z-index:10;display:flex;flex-direction:column;align-items:flex-start;text-align:" + style.contentAlign + '">' +
+    titleBar +
+    masthead +
+    '<div style="' + containerPosStyle + '">' +
       '<div style="' + bodyWrapStyle + 'display:flex;flex-direction:column;align-items:flex-start">' +
         kicker +
-        '<div>' + bullets + '</div>' +
+        innerBody +
       '</div>' +
     '</div>' +
-    previewAvatar(layout) +
-    previewSubtitle(layout, scene) +
+    previewAvatar(layout, cm) +
+    previewSubtitle(layout, scene, cm) +
   '</div>';
 }
 
@@ -2759,16 +4033,21 @@ function previewSceneSource(scene) {
 }
 
 function previewCanvasMarkup(scene, styleOverride) {
-  return `<div class="mp-canvas">${previewSceneHtml(scene, styleOverride)}</div>`;
+  const spec = previewCanvasSpec();
+  return `<div class="mp-canvas" style="width:${spec.width}px;height:${spec.height}px">${previewSceneHtml(scene, styleOverride)}</div>`;
 }
 
 function fitMaterialPreview() {
+  const spec = previewCanvasSpec();
   document.querySelectorAll("#mpStage").forEach((stage) => {
+    stage.style.setProperty("--stage-ratio", String(spec.width / spec.height));
     const canvas = stage.querySelector(".mp-canvas");
     if (!canvas) return;
+    canvas.style.width = `${spec.width}px`;
+    canvas.style.height = `${spec.height}px`;
     const width = stage.clientWidth;
     if (!width) return;
-    canvas.style.transform = `scale(${width / PREVIEW_W})`;
+    canvas.style.transform = `scale(${width / spec.width})`;
   });
 }
 
@@ -2790,6 +4069,7 @@ function refreshPreviewCanvas() {
 
 let previewRefreshQueued = false;
 function schedulePreviewRefresh() {
+  state.stillPreview = null;
   if (previewRefreshQueued) return;
   previewRefreshQueued = true;
   window.requestAnimationFrame(() => {
@@ -2813,12 +4093,22 @@ function renderNetworkPicker(picker) {
       ? `<div class="network-picker-hint error">${esc(picker.error)}</div>`
       : candidates.length
         ? `<div class="network-picker-grid">${candidates
-            .map(
-              (item, index) => `<button type="button" class="network-candidate" data-network-candidate="${index}" title="${esc(item.title || "")}">
+            .map((item, index) => {
+              const hasRatio = typeof item.textAreaRatio === "number";
+              const pct = hasRatio ? Math.round(item.textAreaRatio * 100) : 0;
+              const tagHtml = hasRatio
+                ? item.isTextHeavy || pct >= 8
+                  ? `<i class="network-candidate-tag warn">多字 ${pct}%</i>`
+                  : pct <= 3
+                    ? `<i class="network-candidate-tag clean">纯图</i>`
+                    : ""
+                : "";
+              return `<button type="button" class="network-candidate" data-network-candidate="${index}" title="${esc(item.title || "")}">
+                ${tagHtml}
                 <img src="${esc(item.thumb || "")}" alt="" loading="lazy" referrerpolicy="no-referrer" />
                 <span>${esc(String(item.title || "").replace(/^File:/i, ""))}</span>
-              </button>`,
-            )
+              </button>`;
+            })
             .join("")}</div>${
             candidates.some((item) => item.provider === "baidu")
               ? `<div class="network-picker-hint">中文网页图来自公开搜索结果，版权需自行确认。</div>`
@@ -2827,6 +4117,7 @@ function renderNetworkPicker(picker) {
         : picker.searched
           ? `<div class="network-picker-hint warn">没找到相关图片，换成更短的关键词或切换图源再试。</div>`
           : `<div class="network-picker-hint">输入关键词后搜索，自动优先中文网站；点一张图即可替换这一幕。</div>`;
+  const orient = picker.orientation || currentUi().photoOrientation || "match";
   return `<div class="network-picker">
       <form class="network-picker-form" data-network-form="${esc(picker.sceneId)}">
         <input type="text" data-network-query value="${esc(picker.query || "")}" placeholder="中文/英文关键词，如 万项、football training" />
@@ -2835,6 +4126,12 @@ function renderNetworkPicker(picker) {
           <option value="baidu"${picker.source === "baidu" ? " selected" : ""}>中文网页</option>
           <option value="wikimedia"${picker.source === "wikimedia" ? " selected" : ""}>Wikimedia</option>
           <option value="openverse"${picker.source === "openverse" ? " selected" : ""}>Openverse</option>
+        </select>
+        <select data-network-orientation aria-label="取向">
+          <option value="match"${orient === "match" ? " selected" : ""}>跟随画幅</option>
+          <option value="portrait"${orient === "portrait" ? " selected" : ""}>竖图</option>
+          <option value="landscape"${orient === "landscape" ? " selected" : ""}>横图</option>
+          <option value="any"${orient === "any" ? " selected" : ""}>不限</option>
         </select>
         <button type="submit" class="btn tiny" ${picker.loading ? "disabled" : ""}>搜索</button>
         <button type="button" class="btn tiny ghost" data-network-close>收起</button>
@@ -2846,10 +4143,18 @@ function renderNetworkPicker(picker) {
 function openNetworkPicker(sceneId) {
   const scene = (state.motion?.scenes || []).find((item) => item.id === sceneId);
   if (!scene) return;
+  const rawQuery = String(scene.networkPhotoQuery || scene.photoQuery || "").trim();
+  const hasCjk = /[\u3400-\u9fff]/.test(rawQuery);
+  const titleHint = String(scene.title || "")
+    .replace(/\r?\n/g, " ")
+    .replace(/[《》“”"'？！。，、；：]/g, " ")
+    .trim();
+  const defaultQuery = hasCjk ? rawQuery : titleHint || rawQuery || String(scene.photoKey || "").replace(/-/g, " ");
   state.networkPicker = {
     sceneId,
-    query: scene.networkPhotoQuery || scene.photoQuery || String(scene.photoKey || "").replace(/-/g, " "),
+    query: defaultQuery,
     source: "auto",
+    orientation: currentUi().photoOrientation || "match",
     candidates: [],
     loading: false,
     searched: false,
@@ -2858,12 +4163,14 @@ function openNetworkPicker(sceneId) {
   renderMaterials();
 }
 
-async function searchSceneNetwork(sceneId, query, source = "auto") {
+async function searchSceneNetwork(sceneId, query, source = "auto", orientation = "") {
   const clean = String(query || "").trim();
+  const orient = orientation || currentUi().photoOrientation || "match";
   state.networkPicker = {
     sceneId,
     query: clean,
     source,
+    orientation: orient,
     candidates: [],
     loading: true,
     searched: false,
@@ -2873,12 +4180,19 @@ async function searchSceneNetwork(sceneId, query, source = "auto") {
   try {
     const data = await api("/api/scene/network/search", {
       method: "POST",
-      body: JSON.stringify({ sceneId, query: clean, source }),
+      body: JSON.stringify({
+        sceneId,
+        query: clean,
+        source,
+        orientation: orient,
+        avoidText: currentUi().avoidTextPhotos !== false,
+      }),
     });
     state.networkPicker = {
       sceneId,
       query: data.query || clean,
       source,
+      orientation: orient,
       candidates: data.candidates || [],
       loading: false,
       searched: true,
@@ -2889,6 +4203,7 @@ async function searchSceneNetwork(sceneId, query, source = "auto") {
       sceneId,
       query: clean,
       source,
+      orientation: orient,
       candidates: [],
       loading: false,
       searched: true,
@@ -2923,7 +4238,11 @@ async function reassignSceneNetworkImage(sceneId) {
   try {
     const data = await api("/api/scene/network/reassign", {
       method: "POST",
-      body: JSON.stringify({ sceneId }),
+      body: JSON.stringify({
+        sceneId,
+        orientation: currentUi().photoOrientation || "match",
+        avoidText: currentUi().avoidTextPhotos !== false,
+      }),
     });
     if (data.motion) state.motion = data.motion;
     state.networkPicker = null;
@@ -3062,16 +4381,28 @@ function renderMaterials() {
           </button>`;
         })
         .join("");
+      const stillActive = state.stillPreview?.sceneId === current.id && Boolean(state.stillPreview.url);
+      const stillLoading = state.stillPreview?.sceneId === current.id && Boolean(state.stillPreview.loading);
+      const stillButton = `<button type="button" class="scene-layout-btn${stillActive ? " active" : ""}" data-scene-still="${esc(current.id)}" ${stillLoading ? "disabled" : ""}>${stillLoading ? "渲染真实帧…" : stillActive ? "返回实时预览" : "真实帧校验"}</button>`;
+      const stageInner = stillActive
+        ? `<img class="mp-still-img" src="${esc(state.stillPreview.url)}" alt="真实渲染帧" />`
+        : previewCanvasMarkup(current, draft);
+      const stageBadge = stillActive
+        ? `<span class="mp-badge">Remotion 真实帧 · 所见即所得</span>`
+        : `<span class="mp-badge${material ? "" : " muted"}">${material ? "素材排版" : "内置版式 · 24变体实时预览"}</span>`;
       if (rail) rail.innerHTML = items;
       if (railCount) railCount.textContent = `${scenes.length} 幕`;
+      const stageSpec = previewCanvasSpec();
+      const stageRatio = stageSpec.width / stageSpec.height;
       sceneHost.innerHTML = `<div class="mp-stage-wrap">
-          <div class="mp-stage" id="mpStage">${previewCanvasMarkup(current, draft)}</div>
+          <div class="mp-stage" id="mpStage" style="--stage-ratio:${stageRatio}">${stageInner}</div>
           <div class="mp-meta">
-            <span class="mp-badge${material ? "" : " muted"}">${material ? "素材排版" : "成片内置版式 · 近似预览"}</span>
+            ${stageBadge}
             <b>${esc(current.kicker || "")} ${esc(current.barTitle || current.title || "")}${current.role ? ` · ${esc(ROLE_LABELS[current.role] || current.role)}${current.variant ? `/${esc(current.variant)}` : ""}` : ""}</b>
             <span title="${esc(sourceDetail)}">${esc(sourceDetail)}</span>
           </div>
-          <div class="mp-actions">${restore}${rerollButton}${networkButton}${layoutButton}</div>
+          <div class="mp-actions">${restore}${rerollButton}${networkButton}${layoutButton}${stillButton}</div>
+          ${renderDirectorBar(current)}
           ${picker}
         </div>`;
       window.requestAnimationFrame(fitMaterialPreview);
@@ -3414,8 +4745,12 @@ function renderAiConfig() {
   $("#aiTemperature").value = String(temp);
   $("#aiTemperatureValue").textContent = temp.toFixed(2);
   const planner = state.render?.planner || "";
+  const sb = storyboardData();
+  const fallbackReason = sb?.aiFallbackReason || "";
   $("#aiState").textContent = ai.enabled
-    ? `已启用 · ${ai.model || "默认模型"}`
+    ? sb?.planner === "heuristic" && fallbackReason
+      ? `已启用 · ${ai.model || "默认模型"}（上次已回退：${fallbackReason}）`
+      : `已启用 · ${ai.model || "默认模型"}`
     : planner.startsWith("ai:")
       ? `上次由 ${planner.slice(3)} 生成`
       : "未启用（走规则版）";
@@ -3465,14 +4800,29 @@ async function saveAll(quiet = false, autoPrepare = true) {
   }
   const previousScript = state.savedScript;
   try {
+    await ensurePromptRulesSaved();
     const [saved] = await Promise.all([
       api("/api/config", { method: "POST", body: JSON.stringify(payload()) }),
       api("/api/script", { method: "POST", body: JSON.stringify({ script: state.script }) }),
-      api("/api/series", {
-        method: "POST",
-        body: JSON.stringify({ title: state.series?.title || "", tagline: state.series?.tagline || "" }),
-      }),
     ]);
+    const savedSeries = await api("/api/series", {
+      method: "POST",
+      body: JSON.stringify({
+        title: state.series?.title || "",
+        tagline: state.series?.tagline || "",
+        autoTitle: Boolean(state.series?.autoTitle ?? !String(state.series?.title || "").trim()),
+        autoTagline: Boolean(state.series?.autoTagline ?? !String(state.series?.tagline || "").trim()),
+      }),
+    });
+    if (savedSeries && typeof savedSeries === "object") {
+      state.series = {
+        title: savedSeries.title || "",
+        tagline: savedSeries.tagline || "",
+        autoTitle: savedSeries.autoTitle !== undefined ? Boolean(savedSeries.autoTitle) : !savedSeries.title,
+        autoTagline: savedSeries.autoTagline !== undefined ? Boolean(savedSeries.autoTagline) : !savedSeries.tagline,
+      };
+      state.seriesScriptText = state.script;
+    }
     if (saved?.ui) state.config.ui = { ...state.config.ui, ...saved.ui };
     if (saved?.ui?.layout) state.motion = { ...state.motion, layout: saved.ui.layout };
     if (saved?.ai) state.config.ai = { ...state.config.ai, ...saved.ai };
@@ -3509,19 +4859,30 @@ async function startRun(options = {}) {
     return;
   }
   try {
+    await ensurePromptRulesSaved();
     const body = {
       script: state.script,
       config: payload(),
-      seriesTitle: state.series?.title || "",
-      seriesTagline: state.series?.tagline || "",
+      seriesTitle: state.series?.autoTitle ? "" : state.series?.title || "",
+      seriesTagline: state.series?.autoTagline ? "" : state.series?.tagline || "",
     };
     if (options.fromScratch) {
       body.resume = false;
       body.forceStoryboard = true;
       body.forceAll = true;
+      body.reuseVoice = false;
+      body.reuseDigitalHuman = false;
+    } else if (options.animationOnly) {
+      body.resume = true;
+      body.forceStoryboard = false;
+      body.forceAll = false;
+      body.reuseVoice = true;
+      body.reuseDigitalHuman = true;
     } else {
       body.resume = true;
       body.forceStoryboard = false;
+      body.reuseVoice = $("#reuseVoiceCheck")?.checked !== false;
+      body.reuseDigitalHuman = $("#reuseDhCheck")?.checked !== false;
     }
     const res = await api("/api/run", {
       method: "POST",
@@ -3530,6 +4891,7 @@ async function startRun(options = {}) {
     state.runActive = true;
     state.follow = true;
     state.savedScript = state.script;
+    state.seriesScriptText = state.script;
     setDirty(false);
     state.logs = [];
     state.logsRunId = null;
@@ -3652,6 +5014,18 @@ function applyJob(job) {
     $("#downloadVideo").setAttribute("download", `${job.id}.mp4`);
     $("#resultTag").textContent = fmtDur(job.duration);
     $("#resultMeta").textContent = `时长 ${fmtDur(job.duration)} · 大小 ${fmtSize(job.size)} · 1080×1920 · 30fps`;
+    renderQaCard(job);
+    if (!job.qa && state.qaFetchedFor !== job.id) {
+      state.qaFetchedFor = job.id;
+      api(`/api/runs/${job.id}/qa`)
+        .then((report) => {
+          if (state.job?.id === job.id) {
+            state.job.qa = report;
+            renderQaCard(state.job);
+          }
+        })
+        .catch(() => {});
+    }
   } else {
     if (!video.paused) video.pause();
     video.removeAttribute("src");
@@ -3661,6 +5035,7 @@ function applyJob(job) {
     $("#downloadVideo").classList.add("hidden");
     $("#resultTag").textContent = job.status === "running" ? "渲染中" : "—";
     $("#resultMeta").textContent = job.status === "error" ? job.error || "" : "";
+    renderQaCard(null);
   }
 
   $("#logDownload").setAttribute("href", U(`/api/runs/${job.id}/log`));
@@ -3668,6 +5043,43 @@ function applyJob(job) {
   $("#openFolder").disabled = false;
 
   updateRunButtons();
+}
+
+function renderQaCard(job) {
+  const card = $("#qaCard");
+  if (!card) return;
+  const hasVideo = job && job.status === "done" && job.finalVideo;
+  if (!hasVideo) {
+    card.classList.add("hidden");
+    card.innerHTML = "";
+    return;
+  }
+  const qa = job.qa;
+  if (!qa) {
+    card.classList.remove("hidden");
+    card.innerHTML = `<div class="qa-head"><span class="muted small">尚未生成 QA 报告</span><button class="btn tiny ghost" id="rerunQaBtn" type="button">运行质检</button></div>`;
+    return;
+  }
+  const labelMap = { pass: "质检通过", warn: "存在提示", fail: "质检告警" };
+  const checksHtml = (qa.checks || [])
+    .map((c) => {
+      const cls = c.status === "pass" ? "ok" : c.status === "warn" ? "warn" : "";
+      return `<span class="px-chip ${cls}" title="${esc(c.detail || "")}">${esc(c.name)}：${esc(c.detail || c.status)}</span>`;
+    })
+    .join("");
+  const sheetUrl = qa.contactSheet ? U(`/media/run/${job.id}/${encodeURIComponent(qa.contactSheet)}`) : "";
+  const sheetHtml = sheetUrl
+    ? `<a class="qa-sheet" href="${sheetUrl}" target="_blank" rel="noopener"><img src="${sheetUrl}" alt="关键帧拼图" loading="lazy" /></a>`
+    : "";
+  card.classList.remove("hidden");
+  card.innerHTML = `
+    <div class="qa-head">
+      <div><span class="qa-badge ${esc(qa.status || "warn")}">${esc(labelMap[qa.status] || "已质检")}</span> <span class="muted small">${esc(qa.summary || "")}</span></div>
+      <button class="btn tiny ghost" id="rerunQaBtn" type="button">重新质检</button>
+    </div>
+    <div class="qa-checks">${checksHtml}</div>
+    ${sheetHtml}
+  `;
 }
 
 function renderRunMeta() {
@@ -3698,6 +5110,7 @@ function resetRunUI() {
   $("#downloadVideo").classList.add("hidden");
   $("#resultTag").textContent = "—";
   $("#resultMeta").textContent = "";
+  renderQaCard(null);
   $("#logDownload").removeAttribute("href");
   $("#openFolder").disabled = true;
 }
@@ -3971,10 +5384,7 @@ function bind() {
   });
 
   $("#scriptInput").addEventListener("input", (event) => {
-    state.script = event.target.value;
-    renderScriptStats();
-    scheduleSeriesPreview();
-    markDirty();
+    handleScriptChanged(event.target.value);
   });
 
   $("#importScript").addEventListener("change", (event) => {
@@ -3982,10 +5392,9 @@ function bind() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      state.script = String(reader.result || "").trimEnd();
-      $("#scriptInput").value = state.script;
-      renderScriptStats();
-      markDirty();
+      const next = String(reader.result || "").trimEnd();
+      $("#scriptInput").value = next;
+      handleScriptChanged(next, { forceClearSeries: true });
       toast(`已导入 ${file.name}`, "ok");
     };
     reader.readAsText(file, "utf-8");
@@ -3993,10 +5402,8 @@ function bind() {
   });
 
   $("#templateBtn").addEventListener("click", () => {
-    state.script = DEFAULT_SCRIPT;
-    $("#scriptInput").value = state.script;
-    renderScriptStats();
-    markDirty();
+    $("#scriptInput").value = DEFAULT_SCRIPT;
+    handleScriptChanged(DEFAULT_SCRIPT, { forceClearSeries: true });
   });
 
   $("#scriptSaveBtn").addEventListener("click", () => saveAll());
@@ -4021,37 +5428,68 @@ function bind() {
   });
 
   $("#seriesTitle").addEventListener("input", (event) => {
-    state.series.title = event.target.value;
+    state.series = {
+      ...(state.series || {}),
+      title: event.target.value,
+      autoTitle: !event.target.value.trim(),
+    };
+    state.seriesScriptText = state.script;
     scheduleSeriesPreview();
     markDirty();
   });
   $("#seriesTagline").addEventListener("input", (event) => {
-    state.series.tagline = event.target.value;
+    state.series = {
+      ...(state.series || {}),
+      tagline: event.target.value,
+      autoTagline: !event.target.value.trim(),
+    };
+    state.seriesScriptText = state.script;
     scheduleSeriesPreview();
     markDirty();
+  });
+
+  $("#inputAvatarModeSeg")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-mode]");
+    if (!btn) return;
+    setAvatarMode(btn.dataset.mode);
   });
 
   $("#inputAvatarSelect").addEventListener("change", async (event) => {
     const src = event.target.value;
     const layout = uiLayout();
+    const dh = uiDigitalHuman();
     if (!src) {
-      layout.mode = "none";
-    } else {
+      layout.avatar.src = "";
+      if (layout.mode === "video") dh.reference = "";
+    } else if (layout.mode === "image") {
+      if (!isAvatarImageSrc(src)) {
+        toast("头像模式只能选择图片", "error");
+        renderLayoutPanel();
+        return;
+      }
+      state.lastAvatarImage = src;
       layout.avatar.src = src;
-      layout.mode = /\.(mp4|webm|mov)$/i.test(src) ? "video" : "image";
-      const dh = uiDigitalHuman();
-      if (dh.enabled || !dh.reference) dh.reference = src;
+      await probeAvatarAspect(src);
+    } else if (layout.mode === "video") {
+      if (!isAvatarVideoSrc(src)) {
+        toast("数字人模式只能选择视频", "error");
+        renderLayoutPanel();
+        return;
+      }
+      state.lastAvatarVideo = src;
+      layout.avatar.src = src;
+      dh.reference = src;
       await probeAvatarAspect(src);
     }
     renderLayoutPanel();
-    renderInputOverview();
     markDirty();
   });
 
   $("#inputAvatarUpload").addEventListener("change", (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (file) uploadAvatar(file);
+    const mode = uiLayout().mode;
+    if (file) uploadAvatar(file, mode === "video" ? "video" : "image");
   });
 
   const inputMaterialUpload = $("#inputMaterialUpload");
@@ -4216,12 +5654,61 @@ function bind() {
     markDirty();
   });
 
-  $("#styleGrid").addEventListener("click", (event) => {
+  $("#styleGrid").addEventListener("click", async (event) => {
+    const delBtn = event.target.closest("[data-delete-style-pack]");
+    if (delBtn) {
+      event.stopPropagation();
+      const id = delBtn.dataset.deleteStylePack;
+      if (!window.confirm(`删除自定义风格包「${styleName(id)}」？`)) return;
+      try {
+        const res = await api(`/api/style-packs/${encodeURIComponent(id)}`, { method: "DELETE" });
+        state.stylePacks = res.packs || [];
+        if (currentUi().styleId === id) currentUi().styleId = "amber";
+        renderStyleGrid();
+        markDirty();
+        toast("风格包已删除", "ok");
+      } catch (err) {
+        toast(err.message || "删除风格包失败", "error");
+      }
+      return;
+    }
+    if (event.target.closest("#copyStylePromptBtn")) {
+      try {
+        const tpl = await api("/api/prompts/templates");
+        await navigator.clipboard.writeText(tpl.styleExtract || "");
+        toast("已复制风格提取 Prompt（发给视觉模型即可生成风格包 JSON）", "ok");
+      } catch (err) {
+        toast(err.message || "复制失败", "error");
+      }
+      return;
+    }
     const card = event.target.closest("[data-style]");
     if (!card) return;
     currentUi().styleId = card.dataset.style;
     renderStyleGrid();
     markDirty();
+  });
+
+  $("#styleGrid").addEventListener("change", async (event) => {
+    const input = event.target.closest("#stylePackFile");
+    const file = input?.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await api("/api/style-packs/import", {
+        method: "POST",
+        body: JSON.stringify({ json: text }),
+      });
+      state.stylePacks = res.packs || [];
+      if (res.pack?.id) currentUi().styleId = res.pack.id;
+      renderStyleGrid();
+      markDirty();
+      toast(`已导入风格包：${res.pack?.name || res.pack?.id}`, "ok");
+    } catch (err) {
+      toast(err.message || "风格包导入失败", "error");
+    } finally {
+      input.value = "";
+    }
   });
 
   $("#motionSeg").addEventListener("click", (event) => {
@@ -4232,18 +5719,32 @@ function bind() {
     markDirty();
   });
 
+  $("#aspectRatioSeg")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-aspect]");
+    if (!btn || !ASPECT_PRESETS[btn.dataset.aspect]) return;
+    currentUi().aspectRatio = btn.dataset.aspect;
+    state.stillPreview = null;
+    renderStyleGrid();
+    markDirty();
+  });
+
+  $("#photoOrientationSeg")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-orientation]");
+    if (!btn || !["match", "portrait", "landscape", "any"].includes(btn.dataset.orientation)) return;
+    currentUi().photoOrientation = btn.dataset.orientation;
+    renderStyleGrid();
+    markDirty();
+  });
+
+  $("#avoidTextPhotos")?.addEventListener("change", (event) => {
+    currentUi().avoidTextPhotos = event.target.checked;
+    markDirty();
+  });
+
   $("#modeSeg").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-mode]");
     if (!btn) return;
-    const layout = uiLayout();
-    layout.mode = btn.dataset.mode;
-    const dh = uiDigitalHuman();
-    if (layout.mode !== "video" && dh.enabled) {
-      dh.enabled = false;
-      toast("已关闭 Kaggle 数字人：数字人成片需要“动画+数字人”布局", "warn");
-    }
-    renderLayoutPanel();
-    markDirty();
+    setAvatarMode(btn.dataset.mode);
   });
 
   $("#dhEnabled").addEventListener("change", (event) => {
@@ -4251,11 +5752,14 @@ function bind() {
     const layout = uiLayout();
     dh.enabled = event.target.checked;
     if (dh.enabled) {
-      if (layout.mode !== "video") layout.mode = "video";
-      if (!dh.reference) dh.reference = layout.avatar.src;
-      const ref = dh.reference || layout.avatar.src;
-      if (!ref) toast("请先在“创作输入”里选择数字人参考视频", "error");
-      else if (!/\.(mp4|webm|mov|mkv|m4v|avi)$/i.test(ref)) toast("参考素材是图片，Kaggle 对口型需要视频", "error");
+      if (layout.mode !== "video") setAvatarMode("video", { silent: true });
+      const ref = isAvatarVideoSrc(dh.reference)
+        ? dh.reference
+        : isAvatarVideoSrc(layout.avatar.src)
+          ? layout.avatar.src
+          : "";
+      if (!ref) toast("请先上传或选择数字人视频", "error");
+      else dh.reference = ref;
     }
     renderLayoutPanel();
     markDirty();
@@ -4305,9 +5809,41 @@ function bind() {
   });
 
   $("#promptDebug").addEventListener("click", openPromptDrawer);
+  $("#prTabs")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-pr-tab]");
+    if (!btn) return;
+    state.promptRuleTab = btn.dataset.prTab;
+    renderPromptRulesCard();
+  });
+  $("#prEditor")?.addEventListener("input", (event) => {
+    const tab = PROMPT_RULE_LIMITS[state.promptRuleTab] ? state.promptRuleTab : "global";
+    const limit = PROMPT_RULE_LIMITS[tab];
+    state.promptRules = {
+      ...(state.promptRules || {}),
+      [tab]: String(event.target.value || "").slice(0, limit),
+    };
+    state.promptRulesDirty = true;
+    renderPromptRulesCard();
+  });
+  $("#prPresets")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-pr-preset]");
+    if (!btn) return;
+    appendPromptRulePreset(Number(btn.dataset.prPreset));
+  });
+  $("#prSaveBtn")?.addEventListener("click", () => savePromptRules(false));
+  $("#prClearBtn")?.addEventListener("click", () => {
+    const tab = PROMPT_RULE_LIMITS[state.promptRuleTab] ? state.promptRuleTab : "global";
+    state.promptRules = { ...(state.promptRules || {}), [tab]: "" };
+    state.promptRulesDirty = true;
+    renderPromptRulesCard();
+  });
+  $("#prInspectBtn")?.addEventListener("click", openPromptDrawer);
   $("#pxClose").addEventListener("click", closePromptDrawer);
   $("#pxBackdrop").addEventListener("click", closePromptDrawer);
-  $("#pxRefresh").addEventListener("click", () => loadPromptDebug());
+  $("#pxRefresh").addEventListener("click", async () => {
+    await ensurePromptRulesSaved();
+    await loadPromptDebug();
+  });
   $("#pxTabs").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-px]");
     if (!btn) return;
@@ -4362,8 +5898,103 @@ function bind() {
     syncLayoutControls();
     markDirty();
   });
+  $("#layoutTabs")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-layout-tab]");
+    if (!btn) return;
+    const tab = btn.dataset.layoutTab;
+    $$("#layoutTabs button").forEach((el) => el.classList.toggle("active", el.dataset.layoutTab === tab));
+    $$(".layout-pane").forEach((el) => el.classList.toggle("active", el.dataset.layoutPane === tab));
+  });
+  $("#mastheadScale")?.addEventListener("input", (event) => {
+    uiLayout().masthead.scale = Math.round(clampNumber(event.target.value, 50, 180, 100)) / 100;
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#mastheadOffsetX")?.addEventListener("input", (event) => {
+    uiLayout().masthead.offsetX = Math.round(clampNumber(event.target.value, -320, 320, 0));
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#mastheadOffsetY")?.addEventListener("input", (event) => {
+    uiLayout().masthead.offsetY = Math.round(clampNumber(event.target.value, -120, 480, 0));
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#titleBarScale")?.addEventListener("input", (event) => {
+    uiLayout().titleBar.scale = Math.round(clampNumber(event.target.value, 50, 180, 100)) / 100;
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#titleBarOffsetX")?.addEventListener("input", (event) => {
+    uiLayout().titleBar.offsetX = Math.round(clampNumber(event.target.value, -320, 320, 0));
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#titleBarOffsetY")?.addEventListener("input", (event) => {
+    uiLayout().titleBar.offsetY = Math.round(clampNumber(event.target.value, -280, 360, 0));
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#resetMasthead")?.addEventListener("click", () => {
+    uiLayout().masthead = { scale: 1, offsetX: 0, offsetY: 0 };
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#resetTitleBar")?.addEventListener("click", () => {
+    uiLayout().titleBar = { scale: 1, offsetX: 0, offsetY: 0 };
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#resetBody")?.addEventListener("click", () => {
+    uiLayout().body = { scale: 1, offsetX: 0, offsetY: 0, width: 100 };
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#resetSubtitle")?.addEventListener("click", () => {
+    uiLayout().subtitle = { placement: "auto", align: "center", offsetX: 0, offsetY: 0, fontSize: 54 };
+    syncLayoutControls();
+    markDirty();
+  });
+  $(".layout-card")?.addEventListener("dblclick", (event) => {
+    const badge = event.target.closest("[data-reset-target]");
+    if (!badge) return;
+    const id = badge.dataset.resetTarget;
+    const L = uiLayout();
+    const map = {
+      mastheadScale: () => { L.masthead.scale = 1; },
+      mastheadOffsetX: () => { L.masthead.offsetX = 0; },
+      mastheadOffsetY: () => { L.masthead.offsetY = 0; },
+      titleBarScale: () => { L.titleBar.scale = 1; },
+      titleBarOffsetX: () => { L.titleBar.offsetX = 0; },
+      titleBarOffsetY: () => { L.titleBar.offsetY = 0; },
+      bodyScale: () => { L.body.scale = 1; },
+      bodyOffsetX: () => { L.body.offsetX = 0; },
+      bodyOffsetY: () => { L.body.offsetY = 0; },
+      bodyWidth: () => { L.body.width = 100; },
+      subtitleFontSize: () => { L.subtitle.fontSize = 54; },
+      subtitleOffsetX: () => { L.subtitle.offsetX = 0; },
+      subtitleOffsetY: () => { L.subtitle.offsetY = 0; },
+      avatarWidth: () => { L.avatar.width = 0.34; },
+      avatarGap: () => { L.gap = 24; },
+      avatarX: () => { L.avatar.x = 0.5; },
+      avatarY: () => { L.avatar.y = 0.76; },
+      borderWidth: () => { L.avatar.borderWidth = 4; },
+    };
+    if (map[id]) {
+      map[id]();
+      syncLayoutControls();
+      markDirty();
+    }
+  });
   $("#avoidInput").addEventListener("change", (event) => {
     uiLayout().avoid = event.target.checked;
+    syncLayoutControls();
+    markDirty();
+  });
+  $("#mastheadMode")?.addEventListener("change", (event) => {
+    currentUi().mastheadMode = ["first", "pin-title", "pin-all"].includes(event.target.value)
+      ? event.target.value
+      : "first";
     syncLayoutControls();
     markDirty();
   });
@@ -4428,18 +6059,41 @@ function bind() {
 
   $("#avatarSelect").addEventListener("change", async (event) => {
     const src = event.target.value;
-    if (!src) return;
     const layout = uiLayout();
-    layout.avatar.src = src;
-    layout.mode = /\.(mp4|webm|mov)$/i.test(src) ? "video" : "image";
     const dh = uiDigitalHuman();
-    if (dh.enabled || !dh.reference) dh.reference = src;
+    if (!src) {
+      layout.avatar.src = "";
+      if (layout.mode === "video") dh.reference = "";
+      renderLayoutPanel();
+      markDirty();
+      return;
+    }
+    if (layout.mode === "image" && !isAvatarImageSrc(src)) {
+      toast("头像模式只能选择图片", "error");
+      renderLayoutPanel();
+      return;
+    }
+    if (layout.mode === "video" && !isAvatarVideoSrc(src)) {
+      toast("数字人模式只能选择视频", "error");
+      renderLayoutPanel();
+      return;
+    }
+    layout.avatar.src = src;
+    if (layout.mode === "video") {
+      state.lastAvatarVideo = src;
+      dh.reference = src;
+    } else if (layout.mode === "image") {
+      state.lastAvatarImage = src;
+    }
     await probeAvatarAspect(src);
     renderLayoutPanel();
     markDirty();
   });
 
-  $("#avatarFile").addEventListener("change", (event) => uploadAvatar(event.target.files?.[0]));
+  $("#avatarFile").addEventListener("change", (event) => {
+    const mode = uiLayout().mode;
+    uploadAvatar(event.target.files?.[0], mode === "video" ? "video" : "image");
+  });
 
   $("#autoPrep").addEventListener("change", (event) => {
     state.autoPrep = event.target.checked;
@@ -4538,6 +6192,7 @@ function bind() {
       const nextId = selectBtn.dataset.sceneSelect;
       const editorOpen = Boolean(state.layoutSceneId);
       state.previewDraft = null;
+      state.stillPreview = null;
       state.networkPicker = null;
       rememberPreviewScene(nextId);
       if (editorOpen) {
@@ -4559,12 +6214,48 @@ function bind() {
       }
       return;
     }
+    const stillBtn = event.target.closest("[data-scene-still]");
+    if (stillBtn) {
+      const target = (state.motion?.scenes || []).find((s) => s.id === stillBtn.dataset.sceneStill);
+      if (target) void renderRealSceneStill(target);
+      return;
+    }
     const btn = event.target.closest("[data-scene-photo]");
     if (!btn) return;
     restoreSceneNetwork(btn.dataset.scenePhoto, btn.dataset.photoSource || "network");
   };
-  $("#materialSceneMap").addEventListener("click", onScenePreviewClick);
+  $("#materialSceneMap").addEventListener("click", (event) => {
+    const saveTitleBtn = event.target.closest("[data-director-title-save]");
+    if (saveTitleBtn) {
+      const box = saveTitleBtn.closest("[data-director-scene]");
+      const sceneId = box?.dataset.directorScene;
+      const textarea = box?.querySelector("[data-director-title]");
+      if (sceneId && textarea) {
+        void updateSceneDirectorField(sceneId, "title", textarea.value);
+        return;
+      }
+    }
+    onScenePreviewClick(event);
+  });
   $("#sceneList").addEventListener("click", onScenePreviewClick);
+
+  $("#materialSceneMap").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+    const textarea = event.target.closest("[data-director-title]");
+    if (!textarea) return;
+    event.preventDefault();
+    const box = textarea.closest("[data-director-scene]");
+    const sceneId = box?.dataset.directorScene;
+    if (sceneId) void updateSceneDirectorField(sceneId, "title", textarea.value);
+  });
+
+  $("#materialSceneMap").addEventListener("change", (event) => {
+    const select = event.target.closest("[data-director-field]");
+    if (!select) return;
+    const bar = select.closest("[data-director-scene]");
+    const sceneId = bar?.dataset.directorScene;
+    if (sceneId) void updateSceneDirectorField(sceneId, select.dataset.directorField, select.value);
+  });
 
   $("#materialSceneMap").addEventListener("submit", (event) => {
     const form = event.target.closest("[data-network-form]");
@@ -4572,7 +6263,8 @@ function bind() {
     event.preventDefault();
     const query = form.querySelector("[data-network-query]")?.value || "";
     const source = form.querySelector("[data-network-source]")?.value || "auto";
-    void searchSceneNetwork(form.dataset.networkForm, query, source);
+    const orientation = form.querySelector("[data-network-orientation]")?.value || currentUi().photoOrientation || "match";
+    void searchSceneNetwork(form.dataset.networkForm, query, source, orientation);
   });
 
   const layoutEditor = $("#sceneLayoutEditor");
@@ -4643,6 +6335,7 @@ function bind() {
   $("#materialChapters").addEventListener("dragleave", materialDragLeave);
   $("#materialChapters").addEventListener("drop", materialDrop);
 
+  $("#rerenderAnimBtn").addEventListener("click", () => startRun({ animationOnly: true }));
   $("#restartBtn").addEventListener("click", () => startRun({ fromScratch: true }));
 
   $("#presetSave").addEventListener("click", saveLayoutPreset);
@@ -4717,6 +6410,23 @@ function bind() {
     api(`/api/runs/${id}/reveal`, { method: "POST" }).catch((err) => toast(err.message, "error"));
   });
 
+  $("#qaCard")?.addEventListener("click", async (event) => {
+    const btn = event.target.closest("#rerunQaBtn");
+    if (!btn || !state.job?.id) return;
+    btn.disabled = true;
+    btn.textContent = "质检中…";
+    try {
+      const report = await api(`/api/runs/${state.job.id}/qa`, { method: "POST" });
+      state.job.qa = report;
+      renderQaCard(state.job);
+      toast(`质检完成：${report.summary || report.status}`, "ok");
+    } catch (err) {
+      toast(err.message || "质检失败", "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("#logFilter").addEventListener("change", (event) => {
     state.logFilter = event.target.value;
     renderLogs();
@@ -4764,11 +6474,30 @@ async function init() {
     state.prep = data.prep || state.prep;
     state.runPlan = data.runPlan || null;
     state.layoutPresets = data.layoutPresets || [];
+    state.stylePacks = data.stylePacks || [];
     state.motion = data.motion || state.motion;
+    if (data.promptRules) {
+      state.promptRules = {
+        global: String(data.promptRules.global || ""),
+        storyboard: String(data.promptRules.storyboard || ""),
+        motion: String(data.promptRules.motion || ""),
+        updatedAt: Number(data.promptRules.updatedAt) || 0,
+      };
+      state.promptRulesDirty = false;
+    } else {
+      void loadPromptRules();
+    }
     state.render = data.render || null;
     state.script = data.script || DEFAULT_SCRIPT;
-    state.series = data.series || { title: "", tagline: "" };
+    const initSeries = data.series || {};
+    state.series = {
+      title: initSeries.title || "",
+      tagline: initSeries.tagline || "",
+      autoTitle: initSeries.autoTitle !== undefined ? Boolean(initSeries.autoTitle) : !String(initSeries.title || "").trim(),
+      autoTagline: initSeries.autoTagline !== undefined ? Boolean(initSeries.autoTagline) : !String(initSeries.tagline || "").trim(),
+    };
     state.savedScript = state.script;
+    state.seriesScriptText = state.script;
     $("#autoPrep").checked = state.autoPrep;
     if (data.config) {
       const { ui, ...tts } = data.config;
@@ -4789,8 +6518,21 @@ async function init() {
         },
       };
     }
+    {
+      const initLayout = uiLayout();
+      const initDh = uiDigitalHuman();
+      if (isAvatarImageSrc(initLayout.avatar.src)) state.lastAvatarImage = initLayout.avatar.src;
+      if (isAvatarVideoSrc(initLayout.avatar.src)) state.lastAvatarVideo = initLayout.avatar.src;
+      if (isAvatarVideoSrc(initDh.reference)) state.lastAvatarVideo = initDh.reference;
+      if (initLayout.mode === "image" || initLayout.mode === "video") {
+        setAvatarMode(initLayout.mode, { silent: true });
+      } else if (initDh.enabled) {
+        initDh.enabled = false;
+      }
+    }
     $("#offlineBanner").classList.add("hidden");
     renderAll();
+    renderPromptRulesCard();
     refreshVoiceStudio();
     setDirty(false);
     const startupTab = new URLSearchParams(location.search).get("tab");

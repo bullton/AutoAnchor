@@ -1,5 +1,6 @@
 import type { LayoutConfig } from "./components/LayoutContext";
 import type { SceneMotion } from "./narrated/sceneMotion";
+import type { Look, Palette } from "./theme";
 
 export type SlideType = "title" | "bullets" | "quote" | "number" | "closing";
 
@@ -51,6 +52,13 @@ export interface SceneCue {
   end: number;
 }
 
+export interface EmphasisCue {
+  text: string;
+  at: number;
+  end?: number;
+  source?: "plan" | "asr" | "aligned" | "spread";
+}
+
 export interface SceneLayoutStyle {
   preset?: "full" | "top" | "left";
   photoScale?: number;
@@ -79,6 +87,7 @@ export interface SceneData {
   number?: string;
   unit?: string;
   emphasis?: string[];
+  emphasisCues?: EmphasisCue[];
   lines: string[];
   lineIds: string[];
   speech: string;
@@ -96,9 +105,22 @@ export interface SceneData {
   motion?: SceneMotion | null;
 }
 
+export type MastheadMode = "first" | "pin-title" | "pin-all";
+
+export interface StylePackData {
+  id: string;
+  name?: string;
+  palette?: Partial<Palette>;
+  look?: Partial<Look>;
+}
+
 export interface StyleProps {
   id?: string;
   motion?: string;
+  mastheadMode?: MastheadMode;
+  aspectRatio?: string;
+  photoOrientation?: string;
+  pack?: StylePackData | null;
 }
 
 export interface VideoProps {
@@ -107,6 +129,11 @@ export interface VideoProps {
   layout: LayoutConfig;
   style?: StyleProps;
   meta?: {
+    width?: number;
+    height?: number;
+    fps?: number;
+    aspectRatio?: string;
+    photoOrientation?: string;
     credits?: { key: string; author: string; license: string; source: string }[];
     seriesTitle?: string;
     seriesTagline?: string;

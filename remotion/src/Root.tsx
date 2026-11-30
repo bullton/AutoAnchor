@@ -33,7 +33,15 @@ export const RemotionRoot = () => (
               (sum, slide) => sum + (slide.durationInFrames ?? 90),
               0,
             );
-        return { durationInFrames: Math.max(total, 30) };
+        const rawW = Number(video.meta?.width);
+        const rawH = Number(video.meta?.height);
+        const width = Number.isFinite(rawW) && rawW >= 540 && rawW <= 3840 ? Math.round(rawW) : 1080;
+        const height = Number.isFinite(rawH) && rawH >= 540 && rawH <= 3840 ? Math.round(rawH) : 1920;
+        return {
+          durationInFrames: Math.max(total, 30),
+          width,
+          height,
+        };
       }}
     />
     <Composition

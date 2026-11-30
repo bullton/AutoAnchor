@@ -11,6 +11,8 @@
     "doctor": "node doctor.mjs",
     "setup:kaggle": "node scripts/install-kaggle-cli.mjs",
     "preflight": "node scripts/preflight.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node --test tests/*.test.mjs",
     "agent": "node agent/run.mjs",
     "make": "node pipeline/run.mjs",
     "storyboard": "node pipeline/01_storyboard.mjs",
@@ -19,6 +21,7 @@
     "timeline": "node pipeline/03_timeline.mjs",
     "render": "node pipeline/04_render.mjs",
     "compose": "node pipeline/05_compose.mjs",
+    "qa": "node pipeline/06_qa.mjs",
     "studio": "npm --prefix remotion run studio",
     "install:remotion": "npm --prefix remotion install"
   },

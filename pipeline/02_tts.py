@@ -218,6 +218,142 @@ def _room_tone(seconds: float, sr: int):
     return (bed / peak * ROOM_TONE_AMP).astype(np.float32)
 
 
+def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | None = None, rng_seed: int = 20261129):
+    """Synthesize continuous room tone sampled from the recording itself via Hann OLA."""
+    import numpy as np
+
+    n = max(0, int(n_samples))
+    if n <= 0:
+        return np.zeros(0, dtype=np.float32)
+    src = np.asarray(seg, dtype=np.float32).reshape(-1)
+    if src.size == 0:
+        return np.zeros(n, dtype=np.float32)
+
+    w20 = max(1, int(0.02 * sr))
+    nf = src.size // w20
+    if nf <= 0:
+        return np.zeros(n, dtype=np.float32)
+    max_noise_rms = 10 ** (-36.0 / 20.0)
+    frames20 = src[: nf * w20].reshape(nf, w20)
+    rms20 = np.sqrt((frames20 ** 2).mean(axis=1))
+    nz = rms20[(rms20 > 1e-6) & (rms20 <= max_noise_rms)]
+    if nz.size == 0:
+        return np.zeros(n, dtype=np.float32)
+
+    p5 = float(np.percentile(nz, 5))
+    p12 = float(np.percentile(nz, 12))
+    p20 = float(np.percentile(nz, 20))
+    target_rms = p12
+    if local_idx is not None:
+        win_rad = int(0.12 * sr)
+        a = max(0, int(local_idx) - win_rad)
+        b = min(src.size, int(local_idx) + win_rad)
+        local_seg = src[a:b]
+        lnf = local_seg.size // w20
+        if lnf > 0:
+            lrms = np.sqrt((local_seg[: lnf * w20].reshape(lnf, w20) ** 2).mean(axis=1))
+            if float(np.min(lrms)) <= 1e-6:
+                return np.zeros(n, dtype=np.float32)
+            lnz = lrms[(lrms > 1e-6) & (lrms <= max_noise_rms)]
+            if lnz.size > 0:
+                target_rms = float(np.min(lnz))
+        target_rms = min(max(target_rms, p5 * 0.65), max(p20 * 1.35, p5))
+
+    grain_len = max(32, min(int(0.08 * sr), max(32, src.size // 4)))
+    if grain_len % 2 == 1:
+        grain_len -= 1
+    grain_len = max(32, grain_len)
+    hop = max(16, grain_len // 2)
+
+    ceiling = min(max_noise_rms, max(p20 * 1.4, 10 ** (-40.0 / 20.0)))
+    pool = []
+    quiet_fallback = []
+    for pos in range(0, max(1, src.size - grain_len + 1), hop):
+        g = src[pos: pos + grain_len]
+        if g.size < grain_len:
+            continue
+        grms = float(np.sqrt((g ** 2).mean()))
+        if grms <= 1e-6 or grms > max_noise_rms:
+            continue
+        quiet_fallback.append((grms, g))
+        if grms <= ceiling:
+            pool.append((grms, g))
+
+    if len(pool) < 3 and quiet_fallback:
+        quiet_fallback.sort(key=lambda pair: pair[0])
+        pool = quiet_fallback[: min(6, len(quiet_fallback))]
+    if not pool:
+        return np.zeros(n, dtype=np.float32)
+
+    win = np.hanning(grain_len).astype(np.float32)
+    out = np.zeros(n + grain_len, dtype=np.float32)
+    wsum = np.zeros(n + grain_len, dtype=np.float32)
+    rng = np.random.default_rng(int(rng_seed))
+    count = len(pool)
+    pos = 0
+    step = 0
+    while pos < n:
+        grms, raw_g = pool[int(rng.integers(0, count))]
+        g = raw_g[::-1].copy() if (step % 2 == 1 or float(rng.random()) < 0.5) else raw_g.copy()
+        gain = min(4.0, target_rms / max(grms, 1e-7))
+        g = g * gain * win
+        out[pos: pos + grain_len] += g
+        wsum[pos: pos + grain_len] += win
+        pos += hop
+        step += 1
+
+    valid = wsum[:n]
+    res = np.zeros(n, dtype=np.float32)
+    mask = valid > 1e-6
+    res[mask] = out[:n][mask] / valid[mask]
+    return res.astype(np.float32)
+
+
+def _equal_power_join(left, right, xfade: int):
+    """Join two audio arrays with an equal-power cos/sin crossfade."""
+    import numpy as np
+
+    a = np.asarray(left, dtype=np.float32).reshape(-1)
+    b = np.asarray(right, dtype=np.float32).reshape(-1)
+    xf = min(int(xfade), a.size, b.size)
+    if xf < 4:
+        return np.concatenate([a, b])
+    t = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+    fade_out = np.cos(t * (np.pi / 2.0)).astype(np.float32)
+    fade_in = np.sin(t * (np.pi / 2.0)).astype(np.float32)
+    joined = a[-xf:] * fade_out + b[:xf] * fade_in
+    return np.concatenate([a[:-xf], joined, b[xf:]])
+
+
+def _quietest_cut_time(seg, sr: int, t0: float, t1: float) -> float:
+    """Locate the quietest 20ms window midpoint inside [t0, t1] for clean splicing."""
+    import numpy as np
+
+    src = np.asarray(seg, dtype=np.float32).reshape(-1)
+    dur = src.size / float(sr) if sr > 0 else 0.0
+    a = max(0.0, float(t0))
+    b = min(dur, float(t1))
+    if b <= a:
+        return a
+    if b - a >= 0.06:
+        a += 0.015
+        b -= 0.015
+    win = max(1, int(0.02 * sr))
+    step = max(1, int(0.005 * sr))
+    i_start = max(0, int(a * sr))
+    i_end = min(src.size, int(b * sr))
+    if i_end - i_start <= win:
+        return (a + b) / 2.0
+    best_pos = i_start
+    best_energy = float("inf")
+    for pos in range(i_start, i_end - win + 1, step):
+        e = float((src[pos: pos + win] ** 2).mean())
+        if e < best_energy:
+            best_energy = e
+            best_pos = pos
+    return (best_pos + win * 0.5) / float(sr)
+
+
 def pad(src: Path, dst: Path, gap: float, lead: float = 0.0) -> None:
     """Keep the natural tail, fade edges, and fill the pause with room tone."""
     import numpy as np
@@ -255,7 +391,7 @@ def pad(src: Path, dst: Path, gap: float, lead: float = 0.0) -> None:
 
 
 def pad_append(src: Path, dst: Path, gap: float, lead: float = 0.0) -> None:
-    """Join a take to the pause with matching edges, so no splice can click."""
+    """Join a take to continuous room-tone pauses via equal-power crossfades."""
     import numpy as np
     import soundfile as sf
 
@@ -264,26 +400,38 @@ def pad_append(src: Path, dst: Path, gap: float, lead: float = 0.0) -> None:
         data = data.mean(axis=1)
     data = data.astype(np.float32)
 
-    head_len = int(max(lead, 0.0) * sr)
-    tail_len = int(max(gap, 0.0) * sr)
+    head_len = int(round(max(lead, 0.0) * sr))
+    tail_len = int(round(max(gap, 0.0) * sr))
+    out = data.copy()
 
-    # The take keeps its own natural silence; only the outer edges are shaped so
-    # the join is continuous in level (no step into or out of the pause).
-    fade_in = max(1, int(0.015 * sr))
-    fade_out = max(1, int(0.020 * sr))
-    if data.size > fade_in + fade_out:
-        data = data.copy()
-        data[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
-        data[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
+    xf_h = min(int(0.025 * sr), head_len, max(0, data.size // 3))
+    if head_len > 0:
+        if xf_h >= 4:
+            h_bed = _synthesize_room_tone_bed(data, sr, head_len + xf_h, local_idx=0, rng_seed=20261131)
+            out = _equal_power_join(h_bed, out, xf_h)
+        else:
+            h_bed = _synthesize_room_tone_bed(data, sr, head_len, local_idx=0, rng_seed=20261131)
+            out = np.concatenate([h_bed, out])
 
-    floor = 0.0
-    floor = min(max(floor, 0.0), 0.0)
+    xf_t = min(int(0.025 * sr), tail_len, max(0, data.size // 3))
+    if tail_len > 0:
+        if xf_t >= 4:
+            t_bed = _synthesize_room_tone_bed(data, sr, tail_len + xf_t, local_idx=max(0, data.size - 1), rng_seed=20261137)
+            out = _equal_power_join(out, t_bed, xf_t)
+        else:
+            t_bed = _synthesize_room_tone_bed(data, sr, tail_len, local_idx=max(0, data.size - 1), rng_seed=20261137)
+            out = np.concatenate([out, t_bed])
 
-    def bed(n: int) -> np.ndarray:
-        return np.zeros(max(0, n), dtype=np.float32)
+    # Tiny 2ms de-click on outer boundaries without creating a silence hole
+    edge = max(1, int(0.002 * sr))
+    if out.size > 2 * edge:
+        t = np.linspace(0.0, 1.0, edge, dtype=np.float32)
+        ramp = (0.5 * (1.0 - np.cos(t * np.pi))).astype(np.float32)
+        out = out.copy()
+        out[:edge] *= ramp
+        out[-edge:] *= ramp[::-1]
 
-    out = np.concatenate([bed(head_len), data, bed(tail_len)])
-    sf.write(str(dst), out, sr, subtype="PCM_16")
+    sf.write(str(dst), out.astype(np.float32), sr, subtype="PCM_16")
 
 
 def match_page_levels(items, voice_path: Path, max_cut_db: float = 6.0) -> None:
@@ -1086,7 +1234,60 @@ def _sentence_bounds(sentences, words, duration: float):
     return bounds
 
 
-def _engine_take(text: str, cfg, out_dir: Path, raw: Path) -> None:
+VS_DEFAULT_CHUNK_CHARS = 100
+VS_MAX_CHUNK_CHARS = 130
+VS_MAX_CHUNK_SEC = 29.0
+
+
+def _safe_chunk_chars(raw_value):
+    try:
+        req = int(raw_value if raw_value not in (None, "") else VS_DEFAULT_CHUNK_CHARS)
+    except (TypeError, ValueError):
+        req = VS_DEFAULT_CHUNK_CHARS
+    if req <= 0:
+        req = VS_DEFAULT_CHUNK_CHARS
+    return max(50, min(VS_MAX_CHUNK_CHARS, req)), req
+
+
+def _check_tail_coverage(texts, words, bounds, duration: float):
+    """Detect truncated TTS synthesis when the final sentence is missing or cut short."""
+    import difflib
+
+    def clean(text: str) -> str:
+        return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", str(text or ""))
+
+    if not texts or not words:
+        return True, "", 1.0
+    exp_tail = clean(texts[-1])
+    if len(exp_tail) < 3:
+        return True, "", 1.0
+
+    asr_all = "".join(clean(w.get("word") or "") for w in words)
+    if not asr_all:
+        return False, "ASR 未识别出任何有效文字", 0.0
+
+    tail_win = max(len(exp_tail) * 2 + 10, 24)
+    asr_tail = asr_all[-tail_win:]
+    sm = difflib.SequenceMatcher(None, exp_tail, asr_tail, autojunk=False)
+    matched = sum(block.size for block in sm.get_matching_blocks())
+    tail_ratio = matched / len(exp_tail)
+
+    last_start = bounds[-2] if len(bounds) >= 2 else 0.0
+    last_dur = max(0.0, duration - last_start)
+    min_last_dur = max(0.55, len(exp_tail) * 0.11)
+    exp_total = len("".join(clean(t) for t in texts)) or 1
+    total_ratio = len(asr_all) / exp_total
+
+    if tail_ratio < 0.34 and (last_dur < min_last_dur or total_ratio < 0.80):
+        reason = (
+            f"尾句疑似被模型截断（目标「{exp_tail}」末尾匹配 {tail_ratio:.0%}，"
+            f"尾句仅 {last_dur:.2f}s，全文识别覆盖 {total_ratio:.0%}）"
+        )
+        return False, reason, tail_ratio
+    return True, "", tail_ratio
+
+
+def _engine_take(text: str, cfg, out_dir: Path, raw: Path, chunk_chars_override=None, seed_override=None) -> None:
     """Whole script through the local engine in model-safe chunks with crossfades."""
     py = str(cfg.get("enginePython") or os.environ.get("OD_COSYVOICE_PYTHON") or venv_python(default_path("OD_COSYVOICE_VENDOR", "vendor", "CosyVoice") / ".venv"))
     script = Path(__file__).resolve().parent / "scripts" / "cosyvoice_nosplit.py"
@@ -1100,16 +1301,21 @@ def _engine_take(text: str, cfg, out_dir: Path, raw: Path) -> None:
     txt.write_text(text, encoding="utf-8")
     rt = work / "ref.txt"
     rt.write_text(ref_text, encoding="utf-8")
+    safe_chunk, req_chunk = _safe_chunk_chars(chunk_chars_override if chunk_chars_override is not None else cfg.get("chunkChars"))
+    if req_chunk > VS_MAX_CHUNK_CHARS and chunk_chars_override is None:
+        print(f"  chunkChars={req_chunk} 超过模型安全上限，自动限制为 {safe_chunk} 字")
     cmd = [
         py, str(script),
         "--text-file", str(txt), "--out", str(raw), "--ref", str(ref),
         "--ref-text-file", str(rt),
-        "--chunk-chars", str(int(cfg.get("chunkChars") or 150)),
+        "--chunk-chars", str(safe_chunk),
+        "--max-chunk-sec", str(VS_MAX_CHUNK_SEC),
         "--xfade", str(float(cfg.get("xfadeSeconds") or 0.05)),
     ]
-    if cfg.get("seed") not in (None, ""):
-        cmd += ["--seed", str(int(cfg["seed"]))]
-    print("  engine take: chunked synthesis with crossfaded joins")
+    seed_val = seed_override if seed_override is not None else cfg.get("seed")
+    if seed_val not in (None, ""):
+        cmd += ["--seed", str(int(seed_val))]
+    print(f"  engine take: chunked synthesis (<= {safe_chunk} chars/chunk, cap {VS_MAX_CHUNK_SEC:.0f}s)")
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not raw.is_file():
         tail = (proc.stderr or "")[-900:] or (proc.stdout or "")[-900:]
@@ -1147,9 +1353,10 @@ def _speech_silences(data, sr, floor_db: float = -45.0, min_len: float = 0.10):
 
 
 def _insert_page_pauses(seg, sr, bounds, lead, silences, target):
-    """Lengthen the pause that already exists at each page turn (no cuts)."""
+    """Lengthen the pause at each page turn with real room tone and equal-power crossfades."""
     import numpy as np
 
+    seg = np.asarray(seg, dtype=np.float32).reshape(-1)
     rel = [(max(0.0, s0 - lead), s1 - lead) for s0, s1 in silences]
     inserts, cuts = [], []
     shift = 0.0
@@ -1174,35 +1381,44 @@ def _insert_page_pauses(seg, sr, bounds, lead, silences, target):
             continue
         existing = host[1] - host[0]
         extra = target - existing
+        cut_orig = _quietest_cut_time(seg, sr, host[0] - shift, host[1] - shift)
         if extra > 0.02:
-            inserts.append(((host[0] + host[1]) / 2, extra))
-            cuts.append((host[0] + host[1] + extra) / 2)
+            inserts.append((cut_orig, extra))
+            cuts.append(cut_orig + shift + extra / 2.0)
             shift += extra
         else:
-            cuts.append((host[0] + host[1]) / 2)
+            cuts.append(cut_orig + shift)
 
     if not inserts:
         return seg, cuts, 0.0
 
-    out, cursor, offset = [], 0.0, 0.0
-    ramp = max(1, int(0.010 * sr))
-    for at, extra in inserts:
-        orig = max(cursor, at - offset)
-        i0 = int(orig * sr)
-        head = seg[int(cursor * sr): i0].copy()
-        r = min(ramp, head.size)
-        if r > 1:
-            head[-r:] *= np.linspace(1.0, 0.0, r, dtype=np.float32)
-        out.append(head)
-        out.append(np.zeros(int(extra * sr), dtype=np.float32))
-        cursor = orig
-        offset += extra
-    tail = seg[int(cursor * sr):].copy()
-    r = min(ramp, tail.size)
-    if r > 1:
-        tail[:r] *= np.linspace(0.0, 1.0, r, dtype=np.float32)
-    out.append(tail)
-    return np.concatenate(out), cuts, shift
+    clean_inserts = []
+    prev_i = 0
+    for orig_t, extra in sorted(inserts, key=lambda item: item[0]):
+        i0 = max(prev_i, min(seg.size, int(round(orig_t * sr))))
+        extra_n = int(round(extra * sr))
+        if extra_n <= 0:
+            continue
+        clean_inserts.append((i0, extra_n))
+        prev_i = i0
+    if not clean_inserts:
+        return seg, cuts, 0.0
+
+    split_pts = [0] + [i0 for i0, _ in clean_inserts] + [seg.size]
+    parts = [seg[split_pts[k]: split_pts[k + 1]].copy() for k in range(len(clean_inserts) + 1)]
+    xf_base = int(0.035 * sr)
+    acc = parts[0]
+    for k, (i0, extra_n) in enumerate(clean_inserts):
+        nxt = parts[k + 1]
+        xf = min(xf_base, extra_n // 2, acc.size // 2, nxt.size // 2)
+        if xf >= 4:
+            bed = _synthesize_room_tone_bed(seg, sr, extra_n + 2 * xf, local_idx=i0, rng_seed=20261129 + k * 97)
+            acc = _equal_power_join(acc, bed, xf)
+            acc = _equal_power_join(acc, nxt, xf)
+        else:
+            bed = _synthesize_room_tone_bed(seg, sr, extra_n, local_idx=i0, rng_seed=20261129 + k * 97)
+            acc = np.concatenate([acc, bed, nxt])
+    return acc.astype(np.float32), cuts, shift
 
 
 def _steady_bounds(bounds, texts, duration: float, silences) -> list:
@@ -1288,6 +1504,32 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
     bounds = _sentence_bounds(texts, words, duration)
     silences = _speech_silences(data, sr)
     bounds = _steady_bounds(bounds, texts, duration, silences)
+
+    tail_ok, tail_reason, _ = _check_tail_coverage(texts, words, bounds, duration)
+    if not tail_ok:
+        print(f"  警告：{tail_reason}")
+        if cfg.get("engineTake") is not False:
+            cur_chunk, _ = _safe_chunk_chars(cfg.get("chunkChars"))
+            retry_chunk = max(55, min(90, int(cur_chunk * 0.6)))
+            retry_seed = (int(seed) + 1) if seed not in (None, "") else None
+            print(f"  自动缩块重试（chunkChars={retry_chunk}）以补全尾句…")
+            _engine_take(merged, cfg, out_dir, raw, chunk_chars_override=retry_chunk, seed_override=retry_seed)
+            side.write_text(merged, encoding="utf-8")
+            result = _vs_transcribe(base, raw, str(cfg.get("asrModel") or "whisperx"))
+            words = result.get("words") or []
+            if not words:
+                raise RuntimeError("缩块重试后 ASR 未返回词级时间戳")
+            print(f"  重试识别到 {len(words)} 个字，文本：{str(result.get('text'))[:40]}")
+            data, sr = sf.read(str(raw), dtype="float32")
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            duration = len(data) / sr
+            bounds = _sentence_bounds(texts, words, duration)
+            silences = _speech_silences(data, sr)
+            bounds = _steady_bounds(bounds, texts, duration, silences)
+            tail_ok, tail_reason, _ = _check_tail_coverage(texts, words, bounds, duration)
+        if not tail_ok:
+            raise RuntimeError(f"配音尾句截断：{tail_reason}；请调小切块字数后重试")
     loud = np.flatnonzero(np.abs(data) > 10 ** (-45 / 20.0))
     speech_end = float(loud[-1]) / sr if loud.size else duration
     bounds[-1] = max(bounds[-1], min(speech_end, duration))
@@ -1302,10 +1544,13 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
         breaths = _speech_silences(data, sr, -42.0, 0.05)
         seg, cuts, added = _insert_page_pauses(seg, sr, bounds, lead, breaths, page_pause)
         print(f"  page pauses -> {page_pause:.2f}s (added {added:.2f}s)")
-    fade = max(1, int(0.012 * sr))
+    fade = max(1, int(0.025 * sr))
     seg = seg.copy()
-    seg[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
-    seg[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    if seg.size > 2 * fade:
+        t = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        ramp = (0.5 * (1.0 - np.cos(t * np.pi))).astype(np.float32)
+        seg[:fade] *= ramp
+        seg[-fade:] *= ramp[::-1]
     sf.write(str(voice_path), seg, sr, subtype="PCM_16")
 
     items, cursor = [], 0.0

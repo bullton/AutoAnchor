@@ -16,7 +16,7 @@ import {
   StatCard,
   TitleBar,
 } from "./parts";
-import { SAFE_BOTTOM, SIDE, WIDTH } from "./tokens";
+import { SIDE, WIDTH, canvasMetrics } from "./tokens";
 import { useSafeBox } from "./layoutBox";
 
 const strip = (t: string) => t.replace(/[“”"]/g, "").replace(/[。！？!?]+$/g, "").trim();
@@ -630,7 +630,8 @@ export const MaterialLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
   const { palette } = useStyle();
   const box = useSafeBox();
   const layout = useLayout();
-  const { height: canvasH } = useVideoConfig();
+  const { width: canvasW, height: canvasH } = useVideoConfig();
+  const cm = canvasMetrics(canvasW, canvasH);
   const items = scene.bullets.slice(0, 3);
   const style = scene.layoutStyle || {};
   const preset = style.preset === "top" || style.preset === "left" ? style.preset : "full";
@@ -641,18 +642,19 @@ export const MaterialLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
   const contentX = numOr(style.contentX, defaults.contentX, 0, 100);
   const contentY = numOr(style.contentY, defaults.contentY, 0, 100);
   const contentAlign = style.contentAlign || defaults.contentAlign;
+  const topBoxTop = Math.round(cm.titleH * (500 / 590));
   const photoBox =
     preset === "top"
-      ? { left: 0, top: 500, width: WIDTH, height: 440 }
+      ? { left: 0, top: topBoxTop, width: canvasW, height: Math.round(440 * Math.max(0.65, cm.scaleY)) }
       : preset === "left"
-        ? { left: 0, top: 500, width: 560, height: 860 }
-        : { left: 0, top: 0, width: WIDTH, height: canvasH };
-  const contentBottomInset = Math.max(SAFE_BOTTOM, box.bottom);
-  const contentMinTop = preset === "full" ? 600 : preset === "top" ? 980 : 660;
-  const contentMaxTop = Math.max(contentMinTop, canvasH - contentBottomInset - 200);
+        ? { left: 0, top: topBoxTop, width: cm.materialTopBoxH, height: Math.max(360, canvasH - topBoxTop - cm.safeBottom) }
+        : { left: 0, top: 0, width: canvasW, height: canvasH };
+  const contentBottomInset = Math.max(cm.safeBottom, box.bottom);
+  const contentMinTop = preset === "full" ? cm.materialFullTop : preset === "top" ? cm.materialTopTop : cm.materialLeftTop;
+  const contentMaxTop = Math.max(contentMinTop, canvasH - contentBottomInset - Math.round(200 * Math.max(0.6, cm.scaleY)));
   const contentTop = contentMinTop + (contentY / 100) * (contentMaxTop - contentMinTop);
-  const baseLeft = preset === "left" ? 620 : box.left;
-  const baseWidth = preset === "left" ? WIDTH - box.right - 620 : WIDTH - box.left - box.right;
+  const baseLeft = preset === "left" ? cm.materialLeftSplit : box.left;
+  const baseWidth = preset === "left" ? canvasW - box.right - cm.materialLeftSplit : canvasW - box.left - box.right;
   const shift = Math.round((contentX / 100) * Math.min(180, baseWidth * 0.22));
   const contentLeft = baseLeft + shift;
   const contentWidth = Math.max(240, baseWidth - shift);

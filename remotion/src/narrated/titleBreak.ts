@@ -20,15 +20,23 @@ const BLOCK_WORDS = [
   "这个", "那个", "这些", "那些", "什么", "怎么", "为什么", "如何", "以及", "还有",
   "同时", "通过", "对于", "关于", "随着", "为了", "除了", "包括", "比如", "例如",
   "曾经", "目前", "现在", "如今", "之后", "之前", "以后", "以前", "背后", "周末",
-  "高净值", "人工智能", "说明书",
+  "高净值", "人工智能", "大模型", "短视频", "数字人", "说明书", "生产力", "竞争力",
+  "性价比", "爆发力", "里程碑", "含金量", "时间轴", "分水岭", "天花板", "护城河",
+  "基本盘", "硬实力", "历史性", "世界杯", "淘汰赛", "小组赛", "亚洲杯", "世青赛",
+  "国少队", "中国队", "男足", "女足", "国足", "时隔", "逆袭", "出线", "横扫",
+  "逼平", "绝杀", "真相", "关键", "核心", "原因", "方法", "策略", "攻略", "指南",
   "走向", "飞向", "迈向", "通往", "指向", "面向", "导向", "驶向", "奔向",
   "即将", "开放共享", "独立自主", "圆满成功", "顺利升空", "航天", "空间", "载人", "飞船", "火箭", "升空",
 ];
-const ASCII = /[A-Za-z0-9０-９.%+＋#_\-]/;
+const ASCII = /[A-Za-z0-9０-９.%+＋#_\-:]/;
 const DIGIT = /[0-9０-９]/;
 const CN_NUM = new Set(Array.from("零〇一二三四五六七八九十百千万两廿"));
-const UNIT = new Set(Array.from("年月日个台次倍万亿%元块岁点分秒时天周号位名届期项条家所种类级米里层艘架颗座套张份批轮场"));
-const SUFFIX = new Set(Array.from("员站者性化度率力感业界区场馆院校厂局部科室队团会路街桥楼层岛河湖海"));
+const UNIT = new Set(
+  Array.from("年月日个台次倍万亿%元块岁点分秒时天周号位名届期项条家所种类级米里层艘架颗座套张份批轮场强球胜平负冠亚季步招折成"),
+);
+const SUFFIX = new Set(
+  Array.from("员站者性化度率力感业界区场馆院校厂局部科室队团会路街桥楼层岛河湖海赛杯战局"),
+);
 const CJK = /[\u2e80-\u9fff]/;
 
 export function textUnits(text: string): number {
@@ -65,11 +73,16 @@ function segmentStarts(chars: string[]): Set<number> {
   return starts;
 }
 
-export function splitTitleIndex(text: string): number {
-  const chars = Array.from(String(text || "").trim());
-  const n = chars.length;
-  if (n <= 4) return -1;
+interface BoundaryAnalysis {
+  blocked: Set<number>;
+  starts: Set<number>;
+  wordInterior: Set<number>;
+  unitsBefore: number[];
+  total: number;
+}
 
+function analyzeBoundaries(chars: string[]): BoundaryAnalysis {
+  const n = chars.length;
   const blocked = new Set<number>();
   const stack: number[] = [];
   for (let i = 0; i < n; i += 1) {
@@ -80,8 +93,11 @@ export function splitTitleIndex(text: string): number {
     }
     if (CLOSE.has(ch)) {
       const open = stack.pop();
-      if (open !== undefined) {
+      if (open !== undefined && i - open <= 10) {
         for (let k = open + 1; k <= i; k += 1) blocked.add(k);
+      } else if (open !== undefined) {
+        blocked.add(open + 1);
+        blocked.add(i);
       }
       continue;
     }
@@ -114,56 +130,261 @@ export function splitTitleIndex(text: string): number {
   }
 
   const starts = segmentStarts(chars);
-  const unitsBefore = [0];
-  for (let u = 0; u < n; u += 1) unitsBefore.push(unitsBefore[u] + textUnits(chars[u]));
-  const total = unitsBefore[n];
-
-  let best = -1;
-  let bestScore = Infinity;
-  let bestDist = Infinity;
-
-  for (let index = 1; index < n; index += 1) {
-    if (blocked.has(index)) continue;
-    const leftUnits = unitsBefore[index];
-    const rightUnits = total - leftUnits;
-    let score = Math.abs(leftUnits - rightUnits);
-    const leftChars = index;
-    const rightChars = n - index;
-    if (leftChars < 3) score += 24;
-    if (rightChars < 3) score += 24;
-    if (NO_START.has(chars[index])) score += 22;
-    if (NO_END.has(chars[index - 1])) score += 18;
-    if (PUNCT.has(chars[index])) score += 40;
-    if (OPEN.has(chars[index - 1])) score += 40;
-
-    const before = chars.slice(Math.max(0, index - 4), index).join("");
-    const wordBreak = BREAK_BEFORE_WORDS.some((word) => before.endsWith(word));
-
-    if (PUNCT.has(chars[index - 1])) score -= 10;
-    else if (chars[index - 1] === " " || chars[index - 1] === "·" || chars[index - 1] === "—") score -= 8;
-    else if (wordBreak) score -= 5;
-    else if (BREAK_BEFORE_CHARS.has(chars[index])) score -= 3;
-    else if (starts.has(index) && AFTER_CHARS.has(chars[index - 1])) score -= 3;
-    else if (starts.has(index) && DIGIT.test(chars[index - 1]) && UNIT.has(chars[index])) score -= 3;
-    else if (/[0-9A-Za-z０-９]/.test(chars[index - 1]) !== /[0-9A-Za-z０-９]/.test(chars[index])) score -= 2;
-    else if (!starts.has(index)) score += 30;
-
-    const dist = Math.abs(index - n / 2);
-    if (score < bestScore - 1e-9 || (Math.abs(score - bestScore) < 1e-9 && dist < bestDist)) {
-      bestScore = score;
-      best = index;
-      bestDist = dist;
+  const wordInterior = new Set<number>();
+  if (starts.size > 0) {
+    for (let i = 1; i < n; i += 1) {
+      if (!starts.has(i)) wordInterior.add(i);
     }
   }
 
+  const unitsBefore = [0];
+  for (let u = 0; u < n; u += 1) unitsBefore.push(unitsBefore[u] + textUnits(chars[u]));
+
+  return {
+    blocked,
+    starts,
+    wordInterior,
+    unitsBefore,
+    total: unitsBefore[n],
+  };
+}
+
+function boundaryBonus(chars: string[], index: number, starts: Set<number>): number {
+  const n = chars.length;
+  let delta = 0;
+  if (NO_START.has(chars[index])) delta += 22;
+  if (NO_END.has(chars[index - 1])) delta += 18;
+  if (PUNCT.has(chars[index])) delta += 40;
+  if (OPEN.has(chars[index - 1])) delta += 40;
+
+  const after = chars.slice(index, Math.min(n, index + 4)).join("");
+  const wordBreak = BREAK_BEFORE_WORDS.some((word) => after.startsWith(word));
+
+  if (PUNCT.has(chars[index - 1])) delta -= 10;
+  else if (chars[index - 1] === " " || chars[index - 1] === "·" || chars[index - 1] === "—") delta -= 8;
+  else if (wordBreak) delta -= 5;
+  else if (BREAK_BEFORE_CHARS.has(chars[index])) delta -= 3;
+  else if (starts.has(index) && AFTER_CHARS.has(chars[index - 1])) delta -= 3;
+  else if (/[0-9A-Za-z０-９]/.test(chars[index - 1]) !== /[0-9A-Za-z０-９]/.test(chars[index])) delta -= 2;
+  else if (starts.size > 0 && !starts.has(index)) delta += 60;
+
+  return delta;
+}
+
+export function splitTitleIndex(text: string): number {
+  const chars = Array.from(String(text || "").trim());
+  const n = chars.length;
+  if (n <= 4) return -1;
+
+  const { blocked, starts, wordInterior, unitsBefore, total } = analyzeBoundaries(chars);
+
+  const search = (strictWord: boolean) => {
+    let best = -1;
+    let bestScore = Infinity;
+    let bestDist = Infinity;
+
+    for (let index = 1; index < n; index += 1) {
+      if (blocked.has(index)) continue;
+      if (strictWord && wordInterior.has(index)) continue;
+      const leftUnits = unitsBefore[index];
+      const rightUnits = total - leftUnits;
+      let score = Math.abs(leftUnits - rightUnits);
+      if (index < 3) score += 24;
+      if (n - index < 3) score += 24;
+      score += boundaryBonus(chars, index, starts);
+
+      const dist = Math.abs(index - n / 2);
+      if (score < bestScore - 1e-9 || (Math.abs(score - bestScore) < 1e-9 && dist < bestDist)) {
+        bestScore = score;
+        best = index;
+        bestDist = dist;
+      }
+    }
+    return best;
+  };
+
+  let best = search(true);
+  if (best < 0) best = search(false);
   if (best < 0) best = Math.ceil(n / 2);
   return best;
 }
 
-export function splitTitleLines(text: string): string[] {
-  const chars = Array.from(String(text || "").trim());
+export interface SplitTitleOptions {
+  maxLines?: number;
+  preferSingleMaxUnits?: number;
+  maxUnitsPerLine?: number;
+}
+
+export interface FitTitleOptions extends SplitTitleOptions {
+  width: number;
+  maxHeight?: number;
+  maxSize?: number;
+  minSize?: number;
+  hardMinSize?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+}
+
+function splitTwo(line: string): string[] {
+  const chars = Array.from(String(line || "").trim());
   if (!chars.length) return [];
   const index = splitTitleIndex(chars.join(""));
   if (index < 0) return [chars.join("")];
-  return [chars.slice(0, index).join(""), chars.slice(index).join("")].filter(Boolean);
+  return [chars.slice(0, index).join("").trim(), chars.slice(index).join("").trim()].filter(Boolean);
+}
+
+function splitThree(line: string): string[] {
+  const chars = Array.from(String(line || "").trim());
+  const n = chars.length;
+  if (n <= 9) return splitTwo(chars.join(""));
+
+  const { blocked, starts, wordInterior, unitsBefore, total } = analyzeBoundaries(chars);
+  const target = total / 3;
+
+  const search = (strictWord: boolean): [number, number] | null => {
+    let bestPair: [number, number] | null = null;
+    let bestScore = Infinity;
+    for (let i = 2; i <= n - 4; i += 1) {
+      if (blocked.has(i)) continue;
+      if (strictWord && wordInterior.has(i)) continue;
+      for (let j = i + 2; j <= n - 2; j += 1) {
+        if (blocked.has(j)) continue;
+        if (strictWord && wordInterior.has(j)) continue;
+        const u1 = unitsBefore[i];
+        const u2 = unitsBefore[j] - unitsBefore[i];
+        const u3 = total - unitsBefore[j];
+        let score =
+          Math.abs(u1 - target) +
+          Math.abs(u2 - target) +
+          Math.abs(u3 - target) +
+          (Math.max(u1, u2, u3) - Math.min(u1, u2, u3)) * 0.6;
+        if (u1 < 2.5) score += 18;
+        if (u2 < 2.5) score += 18;
+        if (u3 < 2.5) score += 18;
+        score += boundaryBonus(chars, i, starts);
+        score += boundaryBonus(chars, j, starts);
+        if (score < bestScore) {
+          bestScore = score;
+          bestPair = [i, j];
+        }
+      }
+    }
+    return bestPair;
+  };
+
+  const pair = search(true) || search(false);
+  if (!pair) return splitTwo(chars.join(""));
+  const [i, j] = pair;
+  return [
+    chars.slice(0, i).join("").trim(),
+    chars.slice(i, j).join("").trim(),
+    chars.slice(j).join("").trim(),
+  ].filter(Boolean);
+}
+
+export function splitTitleLines(text: string, options: SplitTitleOptions = {}): string[] {
+  const maxLines = Math.max(1, Math.min(4, Number(options.maxLines) || 3));
+  const preferSingleMaxUnits = Number.isFinite(Number(options.preferSingleMaxUnits))
+    ? Number(options.preferSingleMaxUnits)
+    : 8;
+  const maxUnitsPerLine = Number.isFinite(Number(options.maxUnitsPerLine))
+    ? Number(options.maxUnitsPerLine)
+    : 14;
+  const rawLines = String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!rawLines.length) return [];
+  if (rawLines.length > 1) {
+    const expanded: string[] = [];
+    for (let r = 0; r < rawLines.length; r += 1) {
+      const row = rawLines[r];
+      if (textUnits(row) > maxUnitsPerLine && expanded.length + (rawLines.length - r) < maxLines) {
+        expanded.push(...splitTwo(row));
+      } else {
+        expanded.push(row);
+      }
+    }
+    return expanded.slice(0, maxLines);
+  }
+  const single = rawLines[0];
+  const units = textUnits(single);
+  if (maxLines === 1 || units <= preferSingleMaxUnits) return [single];
+  if (maxLines >= 3 && units > maxUnitsPerLine * 1.85) {
+    return splitThree(single).slice(0, maxLines);
+  }
+  return splitTwo(single).slice(0, maxLines);
+}
+
+export function formatMultilineTitle(text: string, options: SplitTitleOptions = {}): string {
+  return splitTitleLines(text, {
+    maxLines: Number(options.maxLines) || 2,
+    preferSingleMaxUnits: Number.isFinite(Number(options.preferSingleMaxUnits))
+      ? Number(options.preferSingleMaxUnits)
+      : 10,
+    maxUnitsPerLine: Number.isFinite(Number(options.maxUnitsPerLine))
+      ? Number(options.maxUnitsPerLine)
+      : 12,
+  }).join("\n");
+}
+
+export function fitTitleBlock(text: string, options: FitTitleOptions): { lines: string[]; size: number } {
+  const width = Math.max(120, Number(options.width) || 900);
+  const maxHeight = Math.max(0, Number(options.maxHeight) || 0);
+  const maxSize = Math.max(12, Number(options.maxSize) || 72);
+  const minSize = Math.max(12, Number(options.minSize) || 32);
+  const hardMinSize = Math.max(12, Math.min(minSize, Number(options.hardMinSize) || 22));
+  const lineHeight = Number(options.lineHeight) || 1.2;
+  const letterSpacing = Number(options.letterSpacing) || 0;
+  const maxLines = Math.max(1, Math.min(4, Number(options.maxLines) || 3));
+  const preferSingleMaxUnits = Number.isFinite(Number(options.preferSingleMaxUnits))
+    ? Number(options.preferSingleMaxUnits)
+    : 10;
+  const maxUnitsPerLine = Number.isFinite(Number(options.maxUnitsPerLine))
+    ? Number(options.maxUnitsPerLine)
+    : 14;
+
+  const rawText = String(text || "").replace(/\r\n?/g, "\n").trim();
+  if (!rawText) return { lines: [], size: maxSize };
+
+  const measureLines = (lines: string[]) => {
+    let sizeByWidth = maxSize;
+    for (const line of lines) {
+      const units = Math.max(1, textUnits(line));
+      const chars = Array.from(line).length;
+      const trackExtra = Math.max(0, chars - 1) * Math.max(0, letterSpacing);
+      const avail = Math.max(80, width - trackExtra);
+      const fitW = Math.floor(avail / (units * 1.08));
+      if (fitW < sizeByWidth) sizeByWidth = fitW;
+    }
+    const sizeByHeight =
+      maxHeight > 0 ? Math.floor(maxHeight / (Math.max(1, lines.length) * lineHeight)) : maxSize;
+    const bounded = Math.min(maxSize, sizeByWidth, sizeByHeight);
+    return { lines, size: Math.max(hardMinSize, bounded) };
+  };
+
+  if (rawText.includes("\n")) {
+    const manualLines = splitTitleLines(rawText, {
+      maxLines,
+      preferSingleMaxUnits,
+      maxUnitsPerLine,
+    });
+    return measureLines(manualLines);
+  }
+
+  const primaryLines = splitTitleLines(rawText, {
+    maxLines: Math.min(2, maxLines),
+    preferSingleMaxUnits,
+    maxUnitsPerLine,
+  });
+  const primary = measureLines(primaryLines);
+  if (primary.size < minSize && maxLines >= 3 && textUnits(rawText) > 12) {
+    const triLines = splitThree(rawText).slice(0, maxLines);
+    if (triLines.length > primaryLines.length) {
+      const tri = measureLines(triLines);
+      if (tri.size > primary.size) return tri;
+    }
+  }
+  return primary;
 }

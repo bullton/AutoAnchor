@@ -1,8 +1,10 @@
 import type { SceneData, SceneLayoutStyle } from "../types";
 import type { SafeBox } from "./layoutBox";
-import { SAFE_BOTTOM, WIDTH } from "./tokens";
+import { canvasMetrics, WIDTH } from "./tokens";
 
 export type ScenePreset = "full" | "top" | "left";
+
+export const NO_TITLEBAR_VARIANTS = new Set(["hero-backdrop", "hero-mask", "location-full", "closing-cta"]);
 
 export const SCENE_STYLE_DEFAULTS: Record<
   ScenePreset,
@@ -51,16 +53,25 @@ export const sceneContentGeometry = (
   scene: SceneData,
   box: SafeBox,
   canvasH: number,
+  canvasW?: number,
 ): SceneContentGeometry => {
+  const effectiveW = canvasW || Math.max(WIDTH, Math.round(box.width + box.left + box.right));
+  const cm = canvasMetrics(effectiveW, canvasH);
   const material = isMaterialScene(scene);
   const style = normalizeSceneStyle(scene.layoutStyle, "full");
   const preset: ScenePreset = material ? style.preset : "full";
-  const contentBottomInset = Math.max(SAFE_BOTTOM, box.bottom);
-  const contentMinTop = material ? (preset === "full" ? 600 : preset === "top" ? 980 : 660) : 668;
-  const contentMaxTop = Math.max(contentMinTop, canvasH - contentBottomInset - 200);
+  const contentBottomInset = Math.max(cm.safeBottom, box.bottom);
+  const contentMinTop = material
+    ? preset === "full"
+      ? cm.materialFullTop
+      : preset === "top"
+        ? cm.materialTopTop
+        : cm.materialLeftTop
+    : cm.textAnchor;
+  const contentMaxTop = Math.max(contentMinTop, canvasH - contentBottomInset - Math.round(200 * Math.max(0.6, cm.scaleY)));
   const contentTop = contentMinTop + (style.contentY / 100) * (contentMaxTop - contentMinTop);
-  const baseLeft = preset === "left" ? 620 : box.left;
-  const baseWidth = preset === "left" ? WIDTH - box.right - 620 : WIDTH - box.left - box.right;
+  const baseLeft = preset === "left" ? cm.materialLeftSplit : box.left;
+  const baseWidth = preset === "left" ? effectiveW - box.right - cm.materialLeftSplit : effectiveW - box.left - box.right;
   const shift = Math.round((style.contentX / 100) * Math.min(180, baseWidth * 0.22));
   const contentLeft = baseLeft + shift;
   const contentWidth = Math.max(240, baseWidth - shift);

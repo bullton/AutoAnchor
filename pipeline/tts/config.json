@@ -68,7 +68,7 @@
     "language": "Chinese",
     "singlePass": true,
     "engineTake": true,
-    "chunkChars": 180,
+    "chunkChars": 100,
     "xfadeSeconds": 0.05,
     "pagePauseSeconds": 0.45,
     "asrModel": "whisperx",

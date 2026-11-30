@@ -1,11 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { files, paths, video } from "./config.mjs";
+import { files, paths, readVideoSpec } from "./config.mjs";
 import { planScenes, loadAiConfig, resolveApiKey } from "./ai.mjs";
+import { normalizeMultilineTitle } from "./props-shared.mjs";
+import { refineScenePhotoQueries } from "./photo-query.mjs";
+import { formatMultilineTitle, textUnits, truncateAtWordBoundary } from "./title-break.mjs";
+import {
+  compileRegex,
+  hasDomainPlaceMention,
+  loadDomainRules,
+  matchBarTitle,
+  matchCityRule,
+  matchPhotoForScene,
+  matchPhotoKeyAlias,
+  matchSeriesFallbackTitle,
+} from "./curated.mjs";
 import {
   PLAN_VERSION,
-  normalizePlan,
+  normalizePlanDetailed,
   planToScenes,
   roleOfLayout,
   variantsOfRole,
@@ -177,34 +190,19 @@ const slides = sentences.map((s, i) => buildSlide(s, i, sentences.length));
 
 // ---------- 幕规划（6–8 幕，参考技能包的信息块切分） ----------
 
-const CITY_PHOTOS = [
-  [/深圳|罗湖|福田|南山|宝安|龙岗|盐田/, "shenzhen-skyline"],
-  [/香港|维港|中环|港岛|九龙|新界/, "hong-kong-skyline"],
-  [/上海|外滩|浦东|陆家嘴/, "mainland-skyline"],
-  [/北京|朝阳|海淀|国贸/, "mainland-skyline"],
-];
-
-const TOPIC_PHOTOS = [
-  [/潮汕|牛肉火锅|吊龙|匙柄|沙茶/, { key: "chaoshan-beef-hotpot", query: "Chaoshan beef hot pot", wikiTitle: "Chaoshan cuisine" }],
-  [/生蚝|牡蛎|蒜蓉.*蚝/, { key: "grilled-oysters", query: "grilled oysters", wikiTitle: "Oyster" }],
-  [/椰子鸡|椰青|文昌鸡|沙姜/, { key: "coconut-chicken-soup", query: "coconut chicken soup" }],
-  [/乳鸽|烧鸽|鸽子/, { key: "roast-pigeon", query: "roast pigeon", wikiTitle: "Squab" }],
-  [/美食|餐厅|火锅|小吃|探店|茶餐厅|烧味/, { key: "food-table", query: "Chinese food table dishes", wikiTitle: "Chinese cuisine" }],
-];
+const domainRules = loadDomainRules();
 
 function cityPhotoKey(text) {
-  for (const [re, key] of CITY_PHOTOS) if (re.test(text)) return key;
-  return "";
+  return matchCityRule(text, domainRules)?.photoKey || "";
+}
+
+function cityPhotoQuery(key) {
+  const hit = (domainRules.cities || []).find((city) => city.photoKey === key);
+  return hit?.query || "";
 }
 
 function photoForScene(barTitle, text) {
-  if (barTitle === "开场" || barTitle === "行动建议") {
-    const city = cityPhotoKey(text);
-    if (city) return { key: city };
-  }
-  for (const [re, photo] of TOPIC_PHOTOS) if (re.test(text)) return photo;
-  const city = cityPhotoKey(text);
-  return city ? { key: city } : { key: "topic" };
+  return matchPhotoForScene(barTitle, text, domainRules);
 }
 
 function joinSentences(list) {
@@ -274,14 +272,20 @@ function pickTitle(clauses, fallback) {
     .map((c) => {
       let score = 0;
       if (/\d/.test(c)) score += 3;
-      if (/(遗产|税|信托|保险|继承|冻结|账户|房产|美股|英国|香港|内地)/.test(c)) score += 2;
-      if (c.length >= 6 && c.length <= 20) score += 2;
-      if (c.length > 26) score -= 2;
+      if (/[？！?!%]/.test(c)) score += 2;
+      if (/(突破|逆转|重返|横扫|爆发|暴跌|暴涨|翻倍|关键|真相|原因|攻略|避坑|秘诀|重磅|首次)/.test(c)) score += 2;
+      if (c.length >= 6 && c.length <= 18) score += 2;
+      if (c.length > 22) score -= 2;
       return { c, score };
     })
     .sort((a, b) => b.score - a.score);
-  const best = (scored[0]?.c || fallback).replace(/[“”"]/g, "").replace(/^[（(【\s]+/, "").trim();
-  return best.length > 26 ? best.slice(0, 25) + "…" : best;
+  const best = (scored[0]?.c || fallback)
+    .replace(/[“”"《》]/g, "")
+    .replace(/^[（(【\s]+/, "")
+    .replace(/[。；;，,、]+$/u, "")
+    .trim();
+  const len = Array.from(best).length;
+  return len > 20 ? truncateAtWordBoundary(best, 20) : best;
 }
 
 function sceneLayout(idx, total, words, clauses, hero, numericClauses) {
@@ -304,7 +308,7 @@ function roleForScene(idx, total, words, layout, hero, numericClauses) {
   if (/(步骤|流程|先[，,]|然后|接着|最后一步|第一步|第二步)/.test(words)) return "process";
   if (layout === "list" || /(第一|第二|其一|其二|首先|其次)/.test(words)) return "list";
   if (/[？?]/.test(words)) return "quote";
-  if (/(位于|地点|现场|走进|来到|深圳|香港|上海|北京|维港|中环|九龙|南山|福田)/.test(words)) return "place";
+  if (/(位于|地点|现场|走进|来到)/.test(words) || hasDomainPlaceMention(words, domainRules)) return "place";
   if (/(原来|真相|真相是|发现|揭晓|最终|结论|答案)/.test(words)) return "reveal";
   return roleOfLayout(layout);
 }
@@ -321,6 +325,49 @@ function chooseVariant(role, idx, layout, numericCount, hero) {
   }
   if (role === "list") return idx % 2 === 0 ? "list-stack" : numericCount >= 1 ? "list-cards" : "list-chips";
   return list[idx % list.length];
+}
+
+function defaultFocalForRole(role) {
+  if (role === "data") return "number";
+  if (role === "quote") return "quote";
+  if (role === "place") return "photo";
+  if (role === "reveal") return "keyword";
+  return "title";
+}
+
+function defaultTransitionForRole(role, idx) {
+  if (idx === 0) return "cut";
+  if (role === "data") return "push";
+  if (role === "compare") return "wipe";
+  if (role === "quote") return "blur";
+  if (role === "reveal") return "scale";
+  return "fade";
+}
+
+function defaultPaceForRole(role) {
+  if (role === "data" || role === "compare") return "fast";
+  if (role === "quote" || role === "closing") return "calm";
+  return "steady";
+}
+
+function extractHeuristicEmphasis(lines, hero) {
+  const list = [];
+  const push = (token) => {
+    const clean = String(token || "").replace(/\s+/g, " ").trim();
+    if (clean && !list.includes(clean)) list.push(clean);
+  };
+  for (const line of lines) {
+    for (const m of line.matchAll(/(\d+(?:\.\d+)?\s*(?:%|％|倍|亿|万|年|个月|小时|分钟|天|台|个|次)?)/g)) {
+      push(m[1]);
+      if (list.length >= 4) return list;
+    }
+    for (const m of line.matchAll(/[「“"']([^」”"'\n]{2,10})[」”"']/g)) {
+      push(m[1]);
+      if (list.length >= 4) return list;
+    }
+  }
+  if (!list.length && hero?.number) push(`${hero.number}${simplifyUnit(hero.unit || "")}`);
+  return list.slice(0, 4);
 }
 
 let scenes = groups.map(([from, to], idx) => {
@@ -352,24 +399,13 @@ let scenes = groups.map(([from, to], idx) => {
     .map((c) => (c.length > 22 ? c.slice(0, 22) : c))
     .slice(0, 3);
 
-  const emphasis = [];
-  for (const line of lines) {
-    for (const m of line.matchAll(/(\d+(?:\.\d+)?\s*(?:%|倍|亿|万|年|个月)?)/g)) {
-      const t = m[1].trim();
-      if (t && !emphasis.includes(t)) emphasis.push(t);
-    }
-  }
+  const emphasis = extractHeuristicEmphasis(lines, hero);
 
   const lineIds = slides.slice(from, to).map((s) => s.id);
   let barTitle = "专题";
   if (idx === 0) barTitle = "开场";
   else if (idx === groups.length - 1) barTitle = "行动建议";
-  else if (/遗产承办|冻结|承办程序/.test(words)) barTitle = "遗产承办";
-  else if (/跨国|英国|美国|40%/.test(words)) barTitle = "跨境税务";
-  else if (/内地/.test(words)) barTitle = "内地税制";
-  else if (/2006|废除/.test(words)) barTitle = "政策沿革";
-  else if (/信托|保险|家族/.test(words)) barTitle = "传承工具";
-  else if (/高净值|大本营/.test(words)) barTitle = "财富枢纽";
+  else barTitle = matchBarTitle(words, domainRules) || "专题";
 
   const photo = photoForScene(barTitle, words);
 
@@ -383,9 +419,9 @@ let scenes = groups.map(([from, to], idx) => {
     role,
     variant,
     layout,
-    focal: role === "data" ? "number" : role === "quote" ? "quote" : "title",
-    transition: idx === 0 ? "cut" : layout === "hero" ? "scale" : layout === "closing" ? "fade" : "fade",
-    pace: "steady",
+    focal: defaultFocalForRole(role),
+    transition: defaultTransitionForRole(role, idx),
+    pace: defaultPaceForRole(role),
     title,
     bullets,
     number: hero ? hero.number : "",
@@ -415,6 +451,9 @@ for (let i = 1; i < scenes.length; i += 1) {
 
 let planSource = "heuristic";
 let planModel = "";
+let aiFallbackReason = "";
+let plannedSeries = { title: "", tagline: "" };
+const videoSpec = readVideoSpec();
 
 function emphasisOf(lines) {
   const list = [];
@@ -428,8 +467,9 @@ function emphasisOf(lines) {
 }
 
 function logScene(scene) {
+  const displayTitle = String(scene.title || "").replace(/\n+/g, " / ");
   console.log(
-    `[01] ${scene.id} [${scene.role || "?"}/${scene.variant || scene.layout}] 「${scene.title}」 · ` +
+    `[01] ${scene.id} [${scene.role || "?"}/${scene.variant || scene.layout}] 「${displayTitle}」 · ` +
       `${scene.lines.length} 句 / ${scene.bullets.length} 要点 · 图 ${scene.photoKey}` +
       (scene.photoQuery ? ` ← "${scene.photoQuery}"` : ""),
   );
@@ -451,12 +491,18 @@ function readExternalPlan() {
       }
       if (!meta.scriptHash) return null;
     }
-    const scenesPlan = normalizePlan(raw, sentences.length);
-    if (!scenesPlan) {
+    const detailed = normalizePlanDetailed(raw, sentences.length);
+    if (!detailed.ok || !detailed.scenes) {
       console.warn(`[01] 外部方案结构不合格（需连续覆盖 ${sentences.length} 句、4-9 幕），已忽略`);
       return null;
     }
-    return { scenes: scenesPlan, model: String(meta.model || "external"), file };
+    return {
+      scenes: detailed.scenes,
+      seriesTitle: detailed.seriesTitle || "",
+      seriesTagline: detailed.seriesTagline || "",
+      model: String(meta.model || "external"),
+      file,
+    };
   } catch (err) {
     if (planArg) console.warn(`[01] 读取外部方案失败：${err?.message || err}`);
     return null;
@@ -466,6 +512,10 @@ function readExternalPlan() {
 const externalPlan = readExternalPlan();
 if (externalPlan) {
   scenes = planToScenes(externalPlan.scenes, sentences, slides);
+  plannedSeries = {
+    title: externalPlan.seriesTitle || "",
+    tagline: externalPlan.seriesTagline || "",
+  };
   planSource = "external";
   planModel = externalPlan.model;
   console.log(`[01] 使用外部导演方案：${path.basename(externalPlan.file)} · ${scenes.length} 幕`);
@@ -481,23 +531,43 @@ if (externalPlan) {
       if (hasKey) console.log("[01] 正在请求模型，等待结构化分镜…");
     }
 
-    const planned = await planScenes(sentences);
+    const planned = await planScenes(sentences, {
+      script: raw,
+      aspectRatio: videoSpec.aspectRatio,
+      brief: seriesTaglineArg || seriesTitleArg || "",
+    });
     if (planned.ok && planned.scenes.length >= 4) {
       const usage = planned.usage
         ? `tokens ${planned.usage.prompt_tokens ?? "?"}+${planned.usage.completion_tokens ?? "?"}`
         : "tokens 未返回";
       console.log(`[01] AI 返回正常：${(planned.elapsedMs / 1000).toFixed(1)}s，${usage}，${planned.scenes.length} 幕`);
       scenes = planToScenes(planned.scenes, sentences, slides);
+      plannedSeries = {
+        title: planned.seriesTitle || "",
+        tagline: planned.seriesTagline || "",
+      };
       planSource = `ai:${planned.model}`;
       planModel = planned.model;
       fs.writeFileSync(
         path.join(path.dirname(outPath), "plan.ai.json"),
-        JSON.stringify({ version: PLAN_VERSION, model: planned.model, createdAt: new Date().toISOString(), scenes: planned.scenes }, null, 2),
+        JSON.stringify(
+          {
+            version: PLAN_VERSION,
+            model: planned.model,
+            createdAt: new Date().toISOString(),
+            seriesTitle: plannedSeries.title,
+            seriesTagline: plannedSeries.tagline,
+            scenes: planned.scenes,
+          },
+          null,
+          2,
+        ),
         "utf8",
       );
       console.log(`分镜来源：AI（${planned.model}）`);
       for (const scene of scenes) logScene(scene);
     } else if (planned.reason && planned.reason !== "disabled") {
+      aiFallbackReason = String(planned.reason);
       console.warn(`[01] AI 分镜不可用：${planned.reason}；已回退规则版`);
       if (planned.preview) console.warn(`[01] 模型原始输出片段：${planned.preview}`);
       if (planned.elapsedMs) console.warn(`[01] 本次请求耗时 ${(planned.elapsedMs / 1000).toFixed(1)}s`);
@@ -505,34 +575,51 @@ if (externalPlan) {
       console.log("[01] 分镜来源：规则版（AI 未启用）");
     }
   } catch (err) {
-    console.warn(`[01] AI 分镜异常：${err?.message || err}；已回退规则版`);
+    aiFallbackReason = String(err?.message || err || "unknown");
+    console.warn(`[01] AI 分镜异常：${aiFallbackReason}；已回退规则版`);
   }
 }
 
-const FOOD_RE = /吃|美食|餐厅|火锅|生蚝|乳鸽|椰子鸡|探店|小吃|茶餐厅|烧味|手信/;
+for (const scene of scenes) {
+  if (scene.title && !scene.title.includes("\n") && textUnits(scene.title) > 10.5) {
+    const formatted = formatMultilineTitle(scene.title, {
+      maxLines: 3,
+      preferSingleMaxUnits: 10.5,
+      maxUnitsPerLine: 11.5,
+    });
+    if (formatted) scene.title = formatted;
+  }
+}
 
 function cleanSeriesText(input) {
   return String(input || "")
+    .replace(/\r\n?/g, "\n")
     .replace(/\*\*/g, "")
-    .replace(/^[#>\-\s"'“”‘’]+/u, "")
-    .replace(/["'“”‘’]/g, "")
-    .replace(/[。！？!?；;，,、\s]+$/u, "")
-    .trim();
+    .replace(/[《》]/g, "")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^[#>\-\s"'“”‘’]+/u, "")
+        .replace(/["'“”‘’]/g, "")
+        .replace(/[。；;，,、\s]+$/u, "")
+        .trim(),
+    )
+    .filter(Boolean)
+    .join("\n");
 }
 
 function fitSeriesTitle(input, max = 18) {
   const clean = cleanSeriesText(input);
+  if (!clean) return "";
+  if (clean.includes("\n")) return normalizeMultilineTitle(clean, max, 2);
   const chars = Array.from(clean);
-  if (!chars.length) return "";
-  if (chars.length <= max) return clean;
-  const trimTail = (value) =>
-    value.replace(/[的了吗呢吧啊和与及或在把被让给为是]+$/u, "").trim();
+  if (chars.length <= max) return clean.replace(/[。！？!?；;，,、\s]+$/u, "").trim();
   const clauseAt = clean.search(/[，,、；;：:。！？!?]/u);
-  if (clauseAt > 2) {
-    const clause = trimTail(Array.from(clean.slice(0, clauseAt)).slice(0, max).join(""));
+  if (clauseAt > 3) {
+    const clause = truncateAtWordBoundary(clean.slice(0, clauseAt), max);
     if (Array.from(clause).length >= 4) return clause;
   }
-  return trimTail(chars.slice(0, max).join(""));
+  return truncateAtWordBoundary(clean, max);
 }
 
 function keywordSeriesTitle(corpus) {
@@ -544,62 +631,66 @@ function keywordSeriesTitle(corpus) {
   return `${before}${suffix[0]}`;
 }
 
-function deriveSeries(text, sentenceList, slideList = []) {
+function deriveSeries(text, sentenceList, sceneListArg = []) {
   const corpus = `${text} ${sentenceList.join("")}`;
-  const cities = [
-    ["深圳", /深圳|罗湖|福田|南山|宝安|龙岗|盐田/],
-    ["香港", /香港|维港|中环|港岛|九龙|新界/],
-    ["上海", /上海|外滩|浦东|陆家嘴/],
-    ["北京", /北京|朝阳|海淀|国贸/],
-  ];
-  const city = cities.find(([, re]) => re.test(corpus))?.[0] || "";
-  const food = FOOD_RE.test(corpus);
+  const city = matchCityRule(corpus, domainRules)?.name || "";
 
   const firstSentence = sentenceList[0] || text;
   const clauses = splitClauses(firstSentence).map(cleanSeriesText).filter(Boolean);
-  const headline = cleanSeriesText(slideList[0]?.title) || clauses[0] || cleanSeriesText(firstSentence);
-  const headlineLength = Array.from(headline).length;
+  const firstSceneTitle = cleanSeriesText(sceneListArg[0]?.title);
+  const headline = firstSceneTitle || clauses[0] || cleanSeriesText(firstSentence);
+  const headlineSingle = headline.replace(/\n+/g, "");
+  const headlineLength = Array.from(headlineSingle).length;
 
-  let title = headlineLength >= 4 && headlineLength <= 18 ? headline : "";
+  let title = headlineLength >= 4 && headlineLength <= 20 ? headline : "";
   if (!title) {
     const hint = keywordSeriesTitle(corpus);
     if (hint) title = city && !hint.includes(city) ? `${city}${hint}` : hint;
   }
-  if (!title && city && food) title = `${city}美食攻略`;
-  if (!title) title = fitSeriesTitle(headline);
-  if (Array.from(title).length < 4) {
+  if (!title) {
+    title = matchSeriesFallbackTitle(corpus, city, domainRules);
+  }
+  if (!title) title = fitSeriesTitle(headline, 18);
+  if (Array.from(title.replace(/\n+/g, "")).length < 4) {
     title = fitSeriesTitle(headline, 18) || fitSeriesTitle(sentenceList[0] || text, 18) || title;
   }
 
   const taglineCandidates = [
+    ...sceneListArg
+      .slice(1, 3)
+      .map((item) => cleanSeriesText(item?.title))
+      .filter((item) => item && item !== headline),
     ...clauses.slice(1),
     ...splitClauses(sentenceList[1] || "").map(cleanSeriesText),
-  ].filter((item) => item.length >= 6 && item !== title);
+  ].filter((item) => Array.from(item.replace(/\n+/g, "")).length >= 6 && item !== title);
   const tagline =
-    fitSeriesTitle(taglineCandidates[0] || "", 22) ||
-    fitSeriesTitle(sentenceList[0] || text, 22) ||
-    fitSeriesTitle(cleanSeriesText(text), 22);
+    fitSeriesTitle(taglineCandidates[0] || "", 24) ||
+    fitSeriesTitle(sentenceList[1] || sentenceList[0] || text, 24) ||
+    fitSeriesTitle(cleanSeriesText(text), 24);
   return { title, tagline };
 }
 
 const CITY_KEY = cityPhotoKey(`${raw} ${sentences.join("")}`);
+const cityOverrideKeyRe = compileRegex(domainRules.cityOverrideKeyPattern);
 for (let i = 0; i < scenes.length; i += 1) {
   const scene = scenes[i];
   let key = scene.photoKey || "topic";
   let query = scene.photoQuery;
   let wikiTitle = scene.wikiTitle;
-  if (/^coconut.*(chicken|pot)/.test(key)) {
-    key = "coconut-chicken-soup";
-    query = "";
-    wikiTitle = "";
+  const alias = matchPhotoKeyAlias(key, domainRules);
+  if (alias) {
+    key = alias.key;
+    query = alias.query;
+    wikiTitle = alias.wikiTitle;
   }
   if (
     CITY_KEY &&
     (i === 0 || i === scenes.length - 1) &&
-    /(food|street|market|friends|people|gathering|dinner|table)/.test(key)
+    cityOverrideKeyRe &&
+    cityOverrideKeyRe.test(key)
   ) {
     key = CITY_KEY;
-    query = "";
+    query = cityPhotoQuery(CITY_KEY);
     wikiTitle = "";
   }
   scene.photoKey = key;
@@ -761,20 +852,60 @@ for (const scene of scenes) {
   }
 }
 
-const series = deriveSeries(raw, sentences, slides);
-if (seriesTitleArg) series.title = fitSeriesTitle(cleanSeriesText(seriesTitleArg), 18);
-if (seriesTaglineArg) series.tagline = fitSeriesTitle(cleanSeriesText(seriesTaglineArg), 28);
+const fallbackSeries = deriveSeries(raw, sentences, scenes);
+const series = {
+  title: plannedSeries.title || fallbackSeries.title,
+  tagline: plannedSeries.tagline || fallbackSeries.tagline,
+};
+if (series.title && !series.title.includes("\n") && textUnits(series.title) > 10) {
+  series.title = formatMultilineTitle(series.title, {
+    maxLines: 2,
+    preferSingleMaxUnits: 10,
+    maxUnitsPerLine: 11,
+  });
+}
+if (series.tagline && !series.tagline.includes("\n") && textUnits(series.tagline) > 15) {
+  series.tagline = formatMultilineTitle(series.tagline, {
+    maxLines: 2,
+    preferSingleMaxUnits: 15,
+    maxUnitsPerLine: 16,
+  });
+}
+if (seriesTitleArg) {
+  const manualTitle = normalizeMultilineTitle(seriesTitleArg, 40, 3);
+  if (manualTitle) series.title = manualTitle;
+}
+if (seriesTaglineArg) {
+  const manualTagline = normalizeMultilineTitle(seriesTaglineArg, 80, 3);
+  if (manualTagline) series.tagline = manualTagline;
+}
+console.log(
+  `[01] 主标：${String(series.title || "").replace(/\n+/g, " / ")}` +
+    (series.tagline ? ` · 副标：${String(series.tagline).replace(/\n+/g, " / ")}` : ""),
+);
+
+refineScenePhotoQueries(scenes, { seriesTitle: series.title, seriesTagline: series.tagline });
+for (const scene of scenes) {
+  if (scene.photoSource === "material") continue;
+  const override = photoOverrides[scene.id];
+  if (override?.source === "network" && override.network?.photoKey) continue;
+  scene.networkPhotoKey = scene.photoKey || "topic";
+  scene.networkPhotoQuery = scene.photoQuery || "";
+  scene.networkWikiTitle = scene.wikiTitle || "";
+}
 
 const payload = {
   meta: {
     title: path.basename(scriptPath),
     source: path.basename(scriptPath),
-    width: video.width,
-    height: video.height,
-    fps: video.fps,
+    width: videoSpec.width,
+    height: videoSpec.height,
+    aspectRatio: videoSpec.aspectRatio,
+    fps: videoSpec.fps,
     createdAt: new Date().toISOString(),
     version: 2,
     planner: planSource,
+    ...(aiFallbackReason ? { aiFallbackReason } : {}),
     seriesTitle: series.title,
     seriesTagline: series.tagline,
     scriptHash,
@@ -790,10 +921,14 @@ fs.writeFileSync(outPath, JSON.stringify(payload, null, 2), "utf8");
 const slideOrder = new Map(slides.map((slide, index) => [slide.id, index + 1]));
 const planPayload = {
   version: PLAN_VERSION,
+  seriesTitle: series.title,
+  seriesTagline: series.tagline,
   meta: {
     source: planSource === "external" ? "external" : planSource.startsWith("ai") ? "ai" : "heuristic",
     model: planModel || planSource,
     scriptHash,
+    seriesTitle: series.title,
+    seriesTagline: series.tagline,
     createdAt: new Date().toISOString(),
   },
   scenes: scenes.map((scene) => ({
@@ -824,7 +959,7 @@ fs.writeFileSync(planPath, JSON.stringify(planPayload, null, 2), "utf8");
 console.log(`分镜完成：${slides.length} 句 / ${scenes.length} 幕 -> ${outPath}`);
 for (const s of scenes) {
   console.log(
-    `  ${s.id} [${s.role || "?"}/${s.variant || s.layout}] ${s.title}` +
+    `  ${s.id} [${s.role || "?"}/${s.variant || s.layout}] ${String(s.title || "").replace(/\n+/g, " / ")}` +
       (s.number ? ` | ${s.number}${s.unit}` : "") +
       ` | ${s.lineIds.length} 句` +
       (s.photoKey ? ` | 图 ${s.photoKey}` : ""),

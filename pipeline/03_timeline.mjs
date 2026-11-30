@@ -1,10 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { files, paths, readLayout, shapeRatio, video } from "./config.mjs";
+import { files, paths, readLayout, readVideoSpec, shapeRatio } from "./config.mjs";
 import { fetchMissingPhotos } from "./photos.mjs";
 import { readMotion, resolveMotionForScene } from "./motion.mjs";
+import { resolveSubtitleFont } from "./fonts.mjs";
+import { refineCaptionCuesWithWords, runAsrAlignment } from "./asr.mjs";
+import { resolvePropsStyle } from "./style-packs.mjs";
+import {
+  alignEmphasisCues,
+  photoAspectOf,
+  resolveAvatar,
+  resolvePhoto,
+  resolveSeriesTitle,
+} from "./props-shared.mjs";
 
 const slidesPayload = JSON.parse(fs.readFileSync(files.slides, "utf8"));
 const timeline = JSON.parse(fs.readFileSync(files.timeline, "utf8"));
@@ -33,12 +42,13 @@ if (slidesHash && currentHash && slidesHash !== currentHash) {
 }
 
 const byId = new Map(timeline.items.map((item) => [item.id, item]));
+const spec = readVideoSpec();
 
 let prevFrame = 0;
 const timed = slidesPayload.slides.map((slide) => {
   const item = byId.get(slide.id);
   if (!item) throw new Error(`时间轴缺少分镜 ${slide.id}`);
-  const frame = Math.round(item.end * video.fps);
+  const frame = Math.round(item.end * spec.fps);
   const durationInFrames = Math.max(1, frame - prevFrame);
   prevFrame = frame;
   return { ...slide, audioStart: item.start, audioEnd: item.end, durationInFrames };
@@ -51,7 +61,6 @@ const ui = fs.existsSync(uiFile) ? JSON.parse(fs.readFileSync(uiFile, "utf8")) :
 
 const photoDir = path.join(paths.root, "assets", "photos");
 const photoOut = path.join(paths.remotion, "public", "photos");
-const photoExts = [".jpg", ".jpeg", ".png", ".webp"];
 
 function readPhotoManifest() {
   const file = path.join(photoDir, "manifest.json");
@@ -79,7 +88,10 @@ for (const scene of slidesPayload.scenes || []) {
 if (fetchRequests.length) {
   console.log(`[03] 配图检查：${fetchRequests.length} 个主题 ${fetchRequests.map((i) => i.key).join(", ")}`);
   try {
-    const result = await fetchMissingPhotos(paths.root, fetchRequests, (line) => console.log(line));
+    const result = await fetchMissingPhotos(paths.root, fetchRequests, (line) => console.log(line), {
+      orientation: spec.effectiveOrientation,
+      avoidText: spec.avoidTextPhotos,
+    });
     if (result.fetched.length) console.log(`[03] 新抓取 ${result.fetched.length} 张：${result.fetched.join(", ")}`);
     if (result.failed.length) console.log(`[03] 抓取失败 ${result.failed.length} 张：${result.failed.join(", ")}`);
   } catch (err) {
@@ -90,49 +102,6 @@ if (fetchRequests.length) {
 }
 
 const photoAspectCache = new Map();
-
-function photoAspectOf(photo) {
-  if (!photo) return null;
-  if (photoAspectCache.has(photo)) return photoAspectCache.get(photo);
-  let aspect = null;
-  try {
-    const file = path.join(photoOut, path.basename(photo));
-    const out = execFileSync(
-      "ffprobe",
-      ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file],
-      { encoding: "utf8", windowsHide: true },
-    ).trim();
-    const [w, h] = out.split(",").map(Number);
-    if (w > 0 && h > 0) aspect = Math.round((w / h) * 1000) / 1000;
-  } catch {
-    aspect = null;
-  }
-  photoAspectCache.set(photo, aspect);
-  return aspect;
-}
-
-function resolvePhoto(key) {
-  if (!key || key === "topic") return null;
-  for (const ext of photoExts) {
-    const src = path.join(photoDir, `${key}${ext}`);
-    if (!fs.existsSync(src)) continue;
-    fs.mkdirSync(photoOut, { recursive: true });
-    const name = `${key}${ext}`;
-    fs.copyFileSync(src, path.join(photoOut, name));
-    const meta = photoManifest[key];
-    if (meta && (meta.author || meta.license || meta.source)) {
-      usedCredits.push({
-        key,
-        author: meta.author || "",
-        license: meta.license || "",
-        source: meta.source || "",
-      });
-    }
-    return `photos/${name}`;
-  }
-  missingPhotos.add(key);
-  return null;
-}
 
 let sceneCursor = 0;
 
@@ -153,12 +122,33 @@ const spanOf = (scene) => {
   const list = scene.lineIds.map((id) => timelineById.get(id)).filter(Boolean);
   return list.length ? list[list.length - 1].end - list[0].start : 0;
 };
+function mergeSceneEmphasis(drop, target, prepend) {
+  const toItems = (sc) =>
+    Array.isArray(sc?.emphasisCues) && sc.emphasisCues.length
+      ? sc.emphasisCues
+      : (Array.isArray(sc?.emphasis) ? sc.emphasis : []).map((text) => ({ text }));
+  const merged = prepend ? [...toItems(drop), ...toItems(target)] : [...toItems(target), ...toItems(drop)];
+  const seen = new Set();
+  const out = [];
+  for (const entry of merged) {
+    const text = String(typeof entry === "string" ? entry : entry?.text || "").trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push({ text });
+    if (out.length >= 6) break;
+  }
+  target.emphasis = out.map((e) => e.text);
+  target.emphasisCues = out;
+}
+
 for (let i = scenesPlan.length - 1; i >= 0; i -= 1) {
   if (scenesPlan.length <= 1) break;
   if (spanOf(scenesPlan[i]) >= 0.8) continue;
   const drop = scenesPlan[i];
   const target = scenesPlan[i + 1] || scenesPlan[i - 1];
-  target.lineIds = i + 1 < scenesPlan.length ? [...drop.lineIds, ...target.lineIds] : [...target.lineIds, ...drop.lineIds];
+  const prepend = i + 1 < scenesPlan.length;
+  target.lineIds = prepend ? [...drop.lineIds, ...target.lineIds] : [...target.lineIds, ...drop.lineIds];
+  mergeSceneEmphasis(drop, target, prepend);
   console.log(`[03] ${drop.id} 仅 ${spanOf(drop).toFixed(2)}s，并入 ${target.id}`);
   scenesPlan.splice(i, 1);
 }
@@ -170,6 +160,37 @@ scenesPlan.forEach((scene, i) => {
 
 const motionConfig = readMotion();
 
+// ---------- 可选 ASR 词级对齐（仅当 --asr / ui.asrAlign / OD_ASR_ALIGN=1 启用，或已有 output/asr.json 时） ----------
+const asrOutFile = path.join(paths.output, "asr.json");
+const wantAsr =
+  process.argv.includes("--asr") ||
+  ui.asrAlign === true ||
+  process.env.OD_ASR_ALIGN === "1";
+let asrWords = [];
+let asrEngine = "";
+if (wantAsr && fs.existsSync(files.voice)) {
+  const asr = runAsrAlignment({
+    audioFile: files.voice,
+    outFile: asrOutFile,
+    pythonBin: paths.python,
+  });
+  if (asr.ok && asr.words.length) {
+    asrWords = asr.words;
+    asrEngine = asr.engine || "asr";
+    console.log(`[03] ASR 词级对齐（${asrEngine}）：${asrWords.length} 词`);
+  } else if (asr.reason) {
+    console.log(`[03] ASR 对齐跳过：${asr.reason}`);
+  }
+} else if (fs.existsSync(asrOutFile)) {
+  try {
+    const cached = JSON.parse(fs.readFileSync(asrOutFile, "utf8"));
+    if (cached?.ok && Array.isArray(cached.words) && cached.words.length) {
+      asrWords = cached.words;
+      asrEngine = String(cached.engine || "asr");
+    }
+  } catch {}
+}
+
 const scenes = scenesPlan.map((scene, sceneIndex) => {
   const items = scene.lineIds.map((id) => {
     const item = byId.get(id);
@@ -179,7 +200,7 @@ const scenes = scenesPlan.map((scene, sceneIndex) => {
 
   const start = items[0].start;
   const end = items[items.length - 1].end;
-  const frame = Math.round(end * video.fps);
+  const frame = Math.round(end * spec.fps);
   const durationInFrames = Math.max(1, frame - sceneCursor);
   sceneCursor = frame;
 
@@ -190,17 +211,29 @@ const scenes = scenesPlan.map((scene, sceneIndex) => {
     end: Number((item.end - start).toFixed(3)),
   }));
 
-  const photo = resolvePhoto(scene.photoKey);
+  const photo = resolvePhoto(scene.photoKey, {
+    photoDir,
+    photoOut,
+    manifest: photoManifest,
+    onCredit: (credit) => usedCredits.push(credit),
+    onMissing: (key) => missingPhotos.add(key),
+  });
+  const emphasisCues = alignEmphasisCues(scene, cues, end - start, {
+    words: asrWords,
+    sceneStart: start,
+  });
 
   return {
     ...scene,
     motion: resolveMotionForScene(motionConfig, sceneIndex),
     photo,
-    photoAspect: photoAspectOf(photo),
+    photoAspect: photoAspectOf(photo, { photoOut, ffprobeBin: paths.ffprobe, cache: photoAspectCache }),
     photoFocus: scene.layout === "hero" ? "center 42%" : "center 38%",
     audioStart: start,
     audioEnd: end,
     durationInFrames,
+    emphasis: emphasisCues.map((entry) => entry.text),
+    emphasisCues,
     cues,
   };
 });
@@ -252,24 +285,6 @@ if (fs.existsSync(sceneLayoutFile)) {
 
 const avatarDir = path.join(paths.root, "assets", "avatar");
 const avatarOut = path.join(paths.remotion, "public", "avatar");
-const avatarExts = [".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov"];
-
-function resolveAvatarSrc(src) {
-  if (!src) return null;
-  if (path.isAbsolute(src) && fs.existsSync(src)) return src;
-  const direct = path.join(paths.root, src);
-  if (fs.existsSync(direct)) return direct;
-  const base = path.basename(src);
-  for (const dir of [avatarDir, path.join(paths.output)]) {
-    const candidate = path.join(dir, base);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  for (const ext of avatarExts) {
-    const candidate = path.join(avatarDir, `${base}${ext}`);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
 
 function readDigitalHuman() {
   const file = path.join(paths.output, "digital-human.json");
@@ -292,9 +307,10 @@ function prepareLayout() {
     return layout;
   }
   const legacyFile = path.join(paths.output, "avatar.mp4");
+  const avatarOpts = { root: paths.root, avatarDir, outputDir: paths.output };
   const found = layout.mode === "video"
-    ? digital?.video || resolveAvatarSrc(layout.avatar.src) || (fs.existsSync(legacyFile) ? legacyFile : null)
-    : resolveAvatarSrc(layout.avatar.src);
+    ? digital?.video || resolveAvatar(layout.avatar.src, avatarOpts) || (fs.existsSync(legacyFile) ? legacyFile : null)
+    : resolveAvatar(layout.avatar.src, avatarOpts);
   if (!found) {
     console.log(`[03] 布局：${layout.mode === "video" ? "动画+数字人" : "动画+静态头像"} · 未找到素材，降级纯文案`);
     return { ...layout, mode: "none" };
@@ -320,20 +336,42 @@ function subtitlePlacement() {
   const align = ["left", "center", "right"].includes(s.align) ? s.align : "center";
   const offsetX = Math.round(Number(s.offsetX) || 0);
   const offsetY = Math.round(Number(s.offsetY) || 0);
-  const fontSize = Math.round(Math.min(80, Math.max(34, Number(s.fontSize) || 54)));
-  const custom = placement !== "auto" || align !== "center" || offsetX !== 0 || offsetY !== 0 || fontSize !== 54;
-  const base = { alignment: 2, marginL: 80, marginR: 80, marginV: 240, maxChars: 15, fontSize };
+  const scaleY = spec.height / 1920;
+  const defaultFontSize =
+    spec.width === 1080 && spec.height === 1920
+      ? 54
+      : Math.round(54 * Math.max(0.82, Math.min(1, spec.height / 1600)));
+  const defaultMarginV = spec.height === 1920 ? 240 : Math.round(240 * scaleY);
+  const defaultMaxChars =
+    spec.width === 1080 ? 15 : Math.round(15 * Math.min(1.5, Math.max(1, spec.width / 1080)));
+  const fontSize = Math.round(Math.min(80, Math.max(34, Number(s.fontSize) || defaultFontSize)));
+  const custom =
+    placement !== "auto" || align !== "center" || offsetX !== 0 || offsetY !== 0 || fontSize !== defaultFontSize;
+  const base = {
+    alignment: 2,
+    marginL: 80,
+    marginR: 80,
+    marginV: defaultMarginV,
+    maxChars: defaultMaxChars,
+    fontSize,
+  };
   const anchors = {
     left: { top: 7, middle: 4, bottom: 1 },
     center: { top: 8, middle: 5, bottom: 2 },
     right: { top: 9, middle: 6, bottom: 3 },
   };
   const bandX = () =>
-    align === "left" ? 80 + offsetX : align === "right" ? video.width - 80 + offsetX : Math.round(video.width / 2 + offsetX);
-  const safeY = (value) => Math.round(Math.min(video.height - 120, Math.max(120, value)));
+    align === "left" ? 80 + offsetX : align === "right" ? spec.width - 80 + offsetX : Math.round(spec.width / 2 + offsetX);
+  const safePadY = Math.round(120 * scaleY);
+  const safeY = (value) => Math.round(Math.min(spec.height - safePadY, Math.max(safePadY, value)));
 
   if (placement !== "auto") {
-    const baseY = placement === "top" ? 300 : placement === "middle" ? video.height / 2 : video.height - 270;
+    const baseY =
+      placement === "top"
+        ? Math.round(300 * scaleY)
+        : placement === "middle"
+          ? spec.height / 2
+          : spec.height - Math.round(270 * scaleY);
     return {
       alignment: anchors[align][placement],
       marginL: 80,
@@ -350,46 +388,47 @@ function subtitlePlacement() {
     return {
       ...base,
       alignment: anchors[align].bottom,
-      pos: { x: bandX(), y: safeY(video.height - base.marginV + offsetY) },
+      pos: { x: bandX(), y: safeY(spec.height - base.marginV + offsetY) },
     };
   }
 
   const a = layoutProps.avatar;
   const gap = Math.max(0, Number(layoutProps.gap) || 0);
-  const width = Math.min(video.width, Math.max(120, a.width * video.width));
+  const width = Math.min(spec.width, Math.max(120, a.width * spec.width));
   const height = width / shapeRatio(a.shape, a.aspect);
-  const cx = Math.min(video.width, Math.max(0, a.x * video.width));
-  const cy = Math.min(video.height, Math.max(0, a.y * video.height));
+  const cx = Math.min(spec.width, Math.max(0, a.x * spec.width));
+  const cy = Math.min(spec.height, Math.max(0, a.y * spec.height));
   const left = cx - width / 2;
   const right = cx + width / 2;
   const top = Math.max(0, cy - height / 2);
   const centered = Math.abs(a.x - 0.5) < 0.09;
   if (centered) {
-    const marginV = Math.round(Math.max(240, Math.min(video.height * 0.62, video.height - top + gap)));
+    const marginV = Math.round(Math.max(defaultMarginV, Math.min(spec.height * 0.62, spec.height - top + gap)));
     if (!custom) return { ...base, marginV };
     return {
       ...base,
       alignment: anchors[align].bottom,
-      pos: { x: bandX(), y: safeY(video.height - marginV + offsetY) },
+      pos: { x: bandX(), y: safeY(spec.height - marginV + offsetY) },
     };
   }
   const pad = 40;
-  const edge = a.x > 0.5 ? left : video.width - right;
+  const edge = a.x > 0.5 ? left : spec.width - right;
   const avail = Math.max(320, edge - pad * 2);
+  const sideFontSize = spec.width === 1080 && spec.height === 1920 ? 42 : Math.round(defaultFontSize * 0.78);
   const side = {
     alignment: 5,
     marginL: 0,
     marginR: 0,
     marginV: 0,
-    maxChars: Math.max(10, Math.min(15, Math.floor(avail / 41))),
-    fontSize: 42,
+    maxChars: Math.max(10, Math.min(defaultMaxChars, Math.floor(avail / 41))),
+    fontSize: sideFontSize,
     pos: { x: Math.round(edge / 2) + 9, y: Math.round(cy) },
   };
   if (!custom) return side;
   return {
     ...side,
     alignment: anchors[align].middle,
-    fontSize: fontSize === 54 ? side.fontSize : fontSize,
+    fontSize: fontSize === defaultFontSize ? side.fontSize : fontSize,
     maxChars: Math.max(8, Math.floor(avail / Math.max(24, fontSize * 0.78))),
     pos: {
       x: Math.round(edge / 2) + 9 + offsetX,
@@ -399,19 +438,21 @@ function subtitlePlacement() {
 }
 
 const subtitle = subtitlePlacement();
-
-function resolveSeriesTitle(meta, plan) {
-  const title = String(meta?.seriesTitle || "").trim();
-  const first = String((Array.isArray(plan) ? plan[0] : null)?.title || "").trim();
-  if (title && first && first.startsWith(title) && Array.from(first).length > Array.from(title).length) {
-    return Array.from(first).slice(0, 18).join("");
-  }
-  return title;
-}
+const subtitleFont = resolveSubtitleFont({
+  preferred: layoutProps?.subtitle?.font || ui?.subtitleFont || "",
+});
+console.log(`[03] 字幕字体：${subtitleFont}`);
 
 const props = {
   meta: {
     ...slidesPayload.meta,
+    width: spec.width,
+    height: spec.height,
+    fps: spec.fps,
+    aspectRatio: spec.aspectRatio,
+    photoOrientation: spec.photoOrientation,
+    subtitleFont,
+    ...(asrEngine ? { asrEngine } : {}),
     seriesTitle: resolveSeriesTitle(slidesPayload.meta, scenesPlan),
     totalSeconds: timeline.total,
     provider: timeline.provider,
@@ -419,7 +460,12 @@ const props = {
     scriptHash,
   },
   layout: layoutProps,
-  style: { id: ui.styleId || "amber", motion: ui.motion || "standard" },
+  style: resolvePropsStyle(ui.styleId || "amber", {
+    motion: ui.motion || "standard",
+    mastheadMode: ["first", "pin-title", "pin-all"].includes(ui.mastheadMode) ? ui.mastheadMode : "first",
+    aspectRatio: spec.aspectRatio,
+    photoOrientation: spec.photoOrientation,
+  }),
   slides: timed,
   scenes,
 };
@@ -472,14 +518,14 @@ function wrap(text, max = 15) {
 const assLines = [
   "[Script Info]",
   "ScriptType: v4.00+",
-  `PlayResX: ${video.width}`,
-  `PlayResY: ${video.height}`,
+  `PlayResX: ${spec.width}`,
+  `PlayResY: ${spec.height}`,
   "WrapStyle: 0",
   "ScaledBorderAndShadow: yes",
   "",
   "[V4+ Styles]",
   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-  `Style: Default,Microsoft YaHei,${subtitle.fontSize},&H00F5F1EA,&H00F5F1EA,&H00101216,&H80000000,-1,0,0,0,100,100,0,0,1,3,0,${subtitle.alignment},${subtitle.marginL},${subtitle.marginR},${subtitle.marginV},1`,
+  `Style: Default,${subtitleFont},${subtitle.fontSize},&H00F5F1EA,&H00F5F1EA,&H00101216,&H80000000,-1,0,0,0,100,100,0,0,1,3,0,${subtitle.alignment},${subtitle.marginL},${subtitle.marginR},${subtitle.marginV},1`,
   "",
   "[Events]",
   "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -579,7 +625,8 @@ function captionsFor(item) {
   });
 }
 
-const captionCues = timeline.items.flatMap((item) => captionsFor(item));
+const rawCaptionCues = timeline.items.flatMap((item) => captionsFor(item));
+const captionCues = asrWords.length ? refineCaptionCuesWithWords(rawCaptionCues, asrWords) : rawCaptionCues;
 
 for (let i = 1; i < captionCues.length; i += 1) {
   const leading = captionCues[i].text.match(/^([”’」』）]+)(.+)$/);
@@ -603,7 +650,7 @@ captionCues.forEach((cue, i) => {
 fs.writeFileSync(files.subtitlesAss, assLines.join("\n"), "utf8");
 fs.writeFileSync(files.subtitlesSrt, srtBlocks.join("\n"), "utf8");
 
-console.log(`[03] 时间轴：${timeline.items.length} 句 / ${scenes.length} 幕，fps ${video.fps}，总 ${prevFrame} 帧（${timeline.total}s）`);
+console.log(`[03] 时间轴：${timeline.items.length} 句 / ${scenes.length} 幕，fps ${spec.fps}，总 ${prevFrame} 帧（${timeline.total}s）`);
 if (timeline.provider) console.log(`[03] 语音来源：${timeline.provider}`);
 for (const sc of scenes) {
   const photoInfo = sc.photo

@@ -24,6 +24,9 @@ SIDECAR_DIR = BACKEND / "engines" / "cosyvoice_subprocess"
 CHECKOUT = Path(os.environ.get("OD_COSYVOICE_VENDOR") or ROOT / "vendor" / "CosyVoice")
 MODEL_DIR = Path(os.environ.get("OD_COSYVOICE3_MODEL") or ROOT / "models" / "Fun-CosyVoice3-0.5B")
 SAMPLE_RATE = 24_000
+DEFAULT_CHUNK_CHARS = 100
+MAX_CHUNK_CHARS = 130
+DEFAULT_MAX_CHUNK_SEC = 29.0
 
 
 class _Sink:
@@ -67,6 +70,85 @@ def _pieces(text: str, limit: int):
     if cur:
         groups.append(cur)
     return groups
+
+
+def _split_half(text: str):
+    """Split text roughly in half at a sentence/clause boundary without dropping characters."""
+    import re
+
+    n = len(text)
+    if n < 2:
+        return text, ""
+    mid = n / 2.0
+
+    for pattern in (r"[。！？；!?;]", r"[，,、：:]"):
+        cuts = [m.end() for m in re.finditer(pattern, text) if 1 <= m.end() < n]
+        if cuts:
+            best = min(cuts, key=lambda pos: abs(pos - mid))
+            return text[:best], text[best:]
+
+    half = max(1, n // 2)
+    return text[:half], text[half:]
+
+
+def _synth_safe(
+    model,
+    sidecar,
+    v3,
+    text: str,
+    prompt_text: str,
+    prompt_wav: str,
+    speed: float,
+    seed,
+    max_chunk_sec: float = DEFAULT_MAX_CHUNK_SEC,
+    depth: int = 0,
+    synth_fn=None,
+    trim_fn=None,
+):
+    """Synthesize a chunk and recursively split in half if it hits the model duration cap."""
+    fn = synth_fn or _synth
+    tr = trim_fn or _trim
+    sr = int(getattr(model, "sample_rate", SAMPLE_RATE))
+    wav = fn(model, sidecar, v3, text, prompt_text, prompt_wav, speed, seed)
+    if wav is None:
+        return []
+    seconds = float(wav.numel()) / max(1, sr)
+    if max_chunk_sec > 0 and seconds >= max_chunk_sec and len(text) > 24 and depth < 3:
+        left, right = _split_half(text)
+        if left and right:
+            print(
+                json.dumps(
+                    {
+                        "warn": "chunk_cap_retry",
+                        "chars": len(text),
+                        "seconds": round(seconds, 2),
+                        "split": [len(left), len(right)],
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            out = []
+            for idx, part in enumerate((left, right)):
+                part_seed = (seed + depth * 2 + idx + 1) if seed is not None else None
+                out.extend(
+                    _synth_safe(
+                        model,
+                        sidecar,
+                        v3,
+                        part,
+                        prompt_text,
+                        prompt_wav,
+                        speed,
+                        part_seed,
+                        max_chunk_sec=max_chunk_sec,
+                        depth=depth + 1,
+                        synth_fn=fn,
+                        trim_fn=tr,
+                    )
+                )
+            return out
+    return [(text, tr(wav, sr), round(seconds, 2))]
 
 
 def _synth(model, sidecar, v3, text: str, prompt_text: str, prompt_wav: str, speed: float, seed):
@@ -131,7 +213,8 @@ def main() -> int:
     ap.add_argument("--ref-text-file", required=True)
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--chunk-chars", type=int, default=150)
+    ap.add_argument("--chunk-chars", type=int, default=DEFAULT_CHUNK_CHARS)
+    ap.add_argument("--max-chunk-sec", type=float, default=DEFAULT_MAX_CHUNK_SEC)
     ap.add_argument("--xfade", type=float, default=0.05)
     ap.add_argument("--dump-dir", default="")
     args = ap.parse_args()
@@ -152,20 +235,37 @@ def main() -> int:
     prompt_text = model.frontend.text_normalize(ref_text, split=False)
     prompt_text = sidecar._v3_prompt(prompt_text) if v3 else prompt_text
 
-    groups = _pieces(text, int(args.chunk_chars))
+    req_chunk = int(args.chunk_chars or DEFAULT_CHUNK_CHARS)
+    safe_chunk = max(50, min(MAX_CHUNK_CHARS, req_chunk))
+    if req_chunk != safe_chunk:
+        print(json.dumps({"warn": "chunk_chars_clamped", "requested": req_chunk, "used": safe_chunk}), flush=True)
+
+    groups = _pieces(text, safe_chunk)
     takes = []
     for i, group in enumerate(groups):
-        wav = _synth(model, sidecar, v3, group, prompt_text, prompt_wav, args.speed, args.seed)
-        if wav is None:
+        parts = _synth_safe(
+            model,
+            sidecar,
+            v3,
+            group,
+            prompt_text,
+            prompt_wav,
+            args.speed,
+            args.seed,
+            max_chunk_sec=float(args.max_chunk_sec),
+        )
+        if not parts:
             print(json.dumps({"ok": False, "error": f"no audio for chunk {i}"}))
             return 1
-        takes.append(_trim(wav, model.sample_rate))
-        if args.dump_dir:
-            dump = Path(args.dump_dir)
-            dump.mkdir(parents=True, exist_ok=True)
-            sf.write(str(dump / f"chunk{i:02d}.wav"), wav.numpy(), int(model.sample_rate))
-            (dump / f"chunk{i:02d}.txt").write_text(group, encoding="utf-8")
-        print(json.dumps({"chunk": i, "chars": len(group), "seconds": round(wav.numel() / model.sample_rate, 2)}), flush=True)
+        for part_text, trimmed_wav, seconds in parts:
+            idx = len(takes)
+            takes.append(trimmed_wav)
+            if args.dump_dir:
+                dump = Path(args.dump_dir)
+                dump.mkdir(parents=True, exist_ok=True)
+                sf.write(str(dump / f"chunk{idx:02d}.wav"), trimmed_wav.numpy(), int(model.sample_rate))
+                (dump / f"chunk{idx:02d}.txt").write_text(part_text, encoding="utf-8")
+            print(json.dumps({"chunk": idx, "chars": len(part_text), "seconds": seconds}), flush=True)
 
     sr = int(model.sample_rate)
     if len(takes) > 1:

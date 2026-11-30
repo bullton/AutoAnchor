@@ -1,0 +1,125 @@
+import path from "node:path";
+import {
+  AVATAR_DIR,
+  HERE,
+  MATERIAL_DIR,
+  PHOTO_DIR,
+  RUNS_DIR,
+  VOICE_DIR,
+  fileOk,
+  safeFile,
+  sendJson,
+  serveFile,
+} from "../context.mjs";
+
+const RUN_MEDIA_FILES = new Set([
+  "final.mp4",
+  "voice.wav",
+  "slides.mp4",
+  "subtitles.srt",
+  "subtitles.ass",
+  "timeline.json",
+  "props.json",
+  "slides.json",
+  "qa-report.json",
+  "qa-contact-sheet.jpg",
+  "run.log",
+]);
+
+const STATIC_MAP = {
+  "/": "index.html",
+  "/index.html": "index.html",
+  "/styles.css": "styles.css",
+  "/app.js": "app.js",
+  "/title-break.js": "title-break.js",
+  "/setup": "setup.html",
+  "/setup.html": "setup.html",
+  "/setup.js": "setup.js",
+  "/setup.css": "setup.css",
+  "/admin": "admin.html",
+  "/admin.html": "admin.html",
+  "/admin.js": "admin.js",
+  "/admin.css": "admin.css",
+  "/layout-review.html": "layout-review.html",
+};
+
+export async function handleStaticRoutes(req, res, { pathname, url }) {
+  const mediaMatch = pathname.match(/^\/media\/run\/([A-Za-z0-9-]+)\/([^/]+)$/);
+  if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    if (!RUN_MEDIA_FILES.has(mediaMatch[2])) {
+      sendJson(res, 404, { error: "文件不可用" });
+      return true;
+    }
+    const file = safeFile(path.join(RUNS_DIR, mediaMatch[1]), mediaMatch[2]);
+    if (!file) {
+      sendJson(res, 404, { error: "文件不存在" });
+      return true;
+    }
+    const download = mediaMatch[2] === "final.mp4" && url.searchParams.get("download") === "1";
+    serveFile(req, res, file, download);
+    return true;
+  }
+
+  const voiceMatch = pathname.match(/^\/media\/voice\/([^/]+)$/);
+  if (voiceMatch && req.method === "GET") {
+    const file = safeFile(VOICE_DIR, voiceMatch[1]);
+    if (!file) {
+      sendJson(res, 404, { error: "音色不存在" });
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  const avatarMediaMatch = pathname.match(/^\/(?:media|assets)\/avatar\/([^/]+)$/);
+  if (avatarMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const file = safeFile(AVATAR_DIR, avatarMediaMatch[1]);
+    if (!file) {
+      sendJson(res, 404, { error: "头像不存在" });
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  const photoMediaMatch = pathname.match(/^\/media\/photos\/([^/]+)$/);
+  if (photoMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const file = safeFile(PHOTO_DIR, photoMediaMatch[1]);
+    if (!file) {
+      sendJson(res, 404, { error: "配图不存在" });
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  const materialMediaMatch = pathname.match(/^\/media\/materials\/([^/]+)$/);
+  if (materialMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const file = safeFile(MATERIAL_DIR, materialMediaMatch[1]);
+    if (!file) {
+      sendJson(res, 404, { error: "素材不存在" });
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  if (pathname === "/favicon.ico") {
+    res.writeHead(204);
+    res.end();
+    return true;
+  }
+
+  if (STATIC_MAP[pathname]) {
+    const file = path.join(HERE, STATIC_MAP[pathname]);
+    if (!fileOk(file)) {
+      res.writeHead(404);
+      res.end("Not found");
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  return false;
+}

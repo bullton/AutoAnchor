@@ -71,6 +71,7 @@ const env = {
   ...process.env,
   PYTHONUTF8: "1",
   PYTHONIOENCODING: "utf-8",
+  PYTHONUNBUFFERED: "1",
 };
 const hasStoredCredentials = Boolean(kaggle.username && (kaggle.key || kaggle.token));
 const hasProjectCredentials = ["kaggle.json", "access_token"].some((name) =>

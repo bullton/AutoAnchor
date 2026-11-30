@@ -2,7 +2,7 @@ import React from "react";
 import { AbsoluteFill, Easing, interpolate, useCurrentFrame } from "remotion";
 import { useStyle } from "../components/StyleContext";
 import type { SceneTransition } from "../types";
-import { motionIntensity, motionSpeed, useSceneMotion } from "./sceneMotion";
+import { motionIntensity, motionSpeed, useSceneMotion, useScenePace } from "./sceneMotion";
 import { TITLE_H, WIDTH } from "./tokens";
 
 const FADE = 10;
@@ -11,13 +11,15 @@ export const SceneShell: React.FC<{
   duration: number;
   fadeOut?: boolean;
   transition?: SceneTransition;
+  isFirst?: boolean;
   children: React.ReactNode;
-}> = ({ duration, fadeOut = true, transition = "fade", children }) => {
+}> = ({ duration, fadeOut = true, transition = "fade", isFirst = false, children }) => {
   const frame = useCurrentFrame();
   const { palette } = useStyle();
   const motion = useSceneMotion();
+  const scenePace = useScenePace();
   const I = motionIntensity(motion);
-  const speed = motionSpeed(motion);
+  const speed = motionSpeed(motion, scenePace);
   const enterFrames = Math.max(10, Math.round(18 * speed));
   const exitFrames = Math.max(8, Math.round(FADE * speed));
 
@@ -75,7 +77,7 @@ export const SceneShell: React.FC<{
     }
   }
 
-  if (transition && transition !== "fade" && fadeOut) {
+  if (transition && transition !== "fade" && fadeOut && !isFirst) {
     switch (transition) {
       case "cut":
         enterStyle = { opacity: 1 };
@@ -190,7 +192,7 @@ export const SceneShell: React.FC<{
           }}
         />
       ) : null}
-      {transition === "flash" && fadeOut ? (
+      {transition === "flash" && fadeOut && !isFirst ? (
         <AbsoluteFill
           style={{
             zIndex: 45,
@@ -203,7 +205,7 @@ export const SceneShell: React.FC<{
           }}
         />
       ) : null}
-      {(transition === "wipe" || transition === "push") && fadeOut ? (
+      {(transition === "wipe" || transition === "push") && fadeOut && !isFirst ? (
         <AbsoluteFill style={{ zIndex: 45, pointerEvents: "none", overflow: "hidden" }}>
           <div
             style={{

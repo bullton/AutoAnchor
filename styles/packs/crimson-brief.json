@@ -1,0 +1,36 @@
+{
+  "id": "pack-crimson-brief",
+  "name": "深红快报",
+  "palette": {
+    "bg": "#120E12",
+    "bgSoft": "#1E161D",
+    "ink": "#FAF5F0",
+    "inkDim": "rgba(250, 245, 240, 0.66)",
+    "inkFaint": "rgba(250, 245, 240, 0.36)",
+    "accent": "#F43F5E",
+    "accentSoft": "rgba(244, 63, 94, 0.16)",
+    "line": "rgba(250, 245, 240, 0.16)"
+  },
+  "look": {
+    "displayFont": "heavy",
+    "titleWeight": 800,
+    "titleTracking": -0.5,
+    "titleAlign": "left",
+    "marker": "square",
+    "rule": "bar",
+    "radius": 0,
+    "pattern": "grid",
+    "cta": "block"
+  },
+  "motion": {
+    "enter": "slide",
+    "exit": "fade",
+    "title": "pop",
+    "body": "stagger",
+    "accent": "sweep",
+    "pace": "fast",
+    "intensity": 1.15
+  },
+  "signature": ["粗黑体快报大字", "深红网格底纹"],
+  "notes": "适合热点评论、行业快评与强观点输出。"
+}

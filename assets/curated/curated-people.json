@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "football",
+      "match": "\\b(football|soccer)\\b",
+      "groups": {
+        "coach": [
+          "File:Shao Jiayi 2026.jpg",
+          "File:Lü Zhuoyi 2026.jpg",
+          "File:Zhang Yuning 2026.jpg"
+        ],
+        "action": [
+          "File:旧宫一小--孙晨.jpg"
+        ],
+        "team": [
+          "File:孙晨--旧宫一小.jpg",
+          "File:北京市小学生足球“小球”联赛获冠军.jpg"
+        ],
+        "trophy": [
+          "File:孙晨.jpg"
+        ]
+      },
+      "priorityRules": [
+        {
+          "when": "\\b(coach|instructing|instruction)\\b",
+          "order": ["coach"]
+        },
+        {
+          "when": "\\b(grass|field|grassroots|community)\\b",
+          "order": ["action", "team", "trophy"]
+        },
+        {
+          "when": "\\b(youth|kids?|children|junior|school|academy)\\b",
+          "order": ["team", "action", "trophy"]
+        }
+      ],
+      "defaultOrder": ["action", "team", "trophy"],
+      "appendRules": [
+        {
+          "when": "\\b(coach|instructing|instruction|training|practice)\\b",
+          "unless": "\\b(coach|instructing|instruction)\\b",
+          "groups": ["coach"]
+        }
+      ],
+      "queryExpansions": [
+        {
+          "when": "\\b(youth|kids?|children|junior|school|academy)\\b",
+          "items": [
+            {
+              "when": "\\b(coach|instructing|instruction)\\b",
+              "query": "教练 足球 训练"
+            },
+            {
+              "when": "\\b(coach|training|instructing|practice)\\b",
+              "query": "China youth football training"
+            },
+            {
+              "when": "\\b(children|kids?|small|sided|game|match)\\b",
+              "query": "Chinese children playing football"
+            },
+            {
+              "when": "\\b(grass|field|grassroots|community)\\b",
+              "query": "China grassroots football"
+            },
+            {
+              "query": "China youth football"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fallbackQueryExpansions": [
+    {
+      "when": "\\b(coach|instructing|instruction|training|practice)\\b",
+      "query": "教练 足球 训练"
+    }
+  ]
+}

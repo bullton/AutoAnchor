@@ -104,12 +104,12 @@
             <div class="io-col">
               <div class="io-col-head"><span class="io-col-num">1</span><b>文案与配音</b></div>
               <label class="field">
-                <span>系列名 <em id="seriesTitleCount">0/18</em></span>
-                <input id="seriesTitle" type="text" maxlength="18" placeholder="留空则自动从文案提炼" />
+                <span>系列名 <em id="seriesTitleCount">0/40</em></span>
+                <textarea id="seriesTitle" class="io-textarea" rows="2" maxlength="40" placeholder="留空自动提炼；可按回车手动换行"></textarea>
               </label>
               <label class="field">
-                <span>副标题 <em id="seriesTaglineCount">0/28</em></span>
-                <input id="seriesTagline" type="text" maxlength="28" placeholder="一句话说明这期看点" />
+                <span>副标题 <em id="seriesTaglineCount">0/80</em></span>
+                <textarea id="seriesTagline" class="io-textarea" rows="2" maxlength="80" placeholder="一句话说明看点；可按回车手动换行"></textarea>
               </label>
               <div class="field">
                 <span>配音音色</span>
@@ -122,20 +122,25 @@
             </div>
 
             <div class="io-col">
-              <div class="io-col-head"><span class="io-col-num">2</span><b>数字人</b></div>
+              <div class="io-col-head"><span class="io-col-num">2</span><b>头像 / 数字人</b></div>
               <div class="io-media io-avatar">
-                <span class="io-media-label">数字人参考 / 出镜素材</span>
+                <div class="segmented io-avatar-mode" id="inputAvatarModeSeg">
+                  <button data-mode="none" class="active" type="button">不使用</button>
+                  <button data-mode="image" type="button">头像(图)</button>
+                  <button data-mode="video" type="button">数字人(视频)</button>
+                </div>
+                <span class="io-media-label" id="inputAvatarMediaLabel">选择当前模式对应的出镜素材</span>
                 <div class="io-media-row">
                   <div class="io-thumb" id="inputAvatarPreview"><span class="io-thumb-empty">未选择</span></div>
                   <div class="io-media-body">
-                    <select id="inputAvatarSelect"><option value="">不使用数字人</option></select>
+                    <select id="inputAvatarSelect"><option value="">不使用头像与数字人</option></select>
                     <div class="io-media-actions">
-                      <label class="btn tiny ghost file-btn">
-                        上传视频 / 头像
-                        <input type="file" id="inputAvatarUpload" accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov" hidden />
+                      <label class="btn tiny ghost file-btn" id="inputAvatarUploadBtn">
+                        <span id="inputAvatarUploadLabel">上传素材</span>
+                        <input type="file" id="inputAvatarUpload" accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.mkv,image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime" hidden />
                       </label>
                     </div>
-                    <span class="io-media-note" id="inputAvatarNote">可上传参考视频或头像图片</span>
+                    <span class="io-media-note" id="inputAvatarNote">切换为「头像(图)」或「数字人(视频)」后可选择或上传</span>
                   </div>
                 </div>
               </div>
@@ -349,190 +354,294 @@
             <div class="scene-layout-editor hidden" id="sceneLayoutEditor"></div>
 
             <div class="card layout-card">
-              <div class="card-head"><span>画面布局</span><span class="mini-tag" id="layoutModeTag">纯文案</span></div>
-              <div class="segmented" id="modeSeg">
-                <button data-mode="none" class="active" type="button">纯文案</button>
-                <button data-mode="image" type="button">动画+头像</button>
-                <button data-mode="video" type="button">动画+数字人</button>
+              <div class="card-head"><span>画面与标题布局</span><span class="mini-tag" id="layoutModeTag">纯文案</span></div>
+              <div class="layout-tabs" id="layoutTabs" role="tablist">
+                <button class="active" data-layout-tab="title" type="button">标题</button>
+                <button data-layout-tab="body" type="button">正文</button>
+                <button data-layout-tab="subtitle" type="button">字幕</button>
+                <button data-layout-tab="avatar" type="button">头像/数字人</button>
+                <button data-layout-tab="preset" type="button">预设</button>
               </div>
-              <div class="dh-block">
-                <label class="switch-row compact">
-                  <input type="checkbox" id="dhEnabled" />
-                  <span class="switch"></span>
-                  <span>
-                    <b>Kaggle 生成口型数字人</b>
-                    <small>配音完成后，用上方“数字人参考”视频生成对口型片段，再自动进入动画与成片。</small>
-                  </span>
-                </label>
-                <div class="two-fields dh-fields" id="dhFields">
-                  <div class="field">
-                    <label for="dhVariant">数字人版本</label>
-                    <select id="dhVariant">
-                      <option value="closeup">半身近景</option>
-                      <option value="fullbody">全身</option>
-                      <option value="auto">自动选择</option>
-                    </select>
+
+              <div class="layout-pane active" data-layout-pane="title">
+                <div class="preset-head">
+                  <span class="muted small">顶部大标题显示策略</span>
+                  <b class="mini-tag" id="mastheadModeTag">仅首幕</b>
+                </div>
+                <div class="field compact-field">
+                  <select id="mastheadMode" aria-label="顶部大标题显示方式">
+                    <option value="first">仅首幕显示</option>
+                    <option value="pin-title">固定大标题到所有幕（仅换每幕副标题）</option>
+                    <option value="pin-all">固定大标题与系列副标题到所有幕</option>
+                  </select>
+                </div>
+                <div class="param-pair">
+                  <div class="param-card">
+                    <div class="param-card-head">
+                      <span>正标（系列大标题）</span>
+                      <button class="btn tiny ghost" id="resetMasthead" type="button">重置</button>
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="mastheadScale">大小</label><b id="mastheadScaleValue" data-reset-target="mastheadScale" title="双击恢复默认">100%</b></div>
+                      <input type="range" id="mastheadScale" min="50" max="180" step="2" value="100" />
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="mastheadOffsetX">左右</label><b id="mastheadOffsetXValue" data-reset-target="mastheadOffsetX" title="双击恢复默认">0px</b></div>
+                      <input type="range" id="mastheadOffsetX" min="-320" max="320" step="4" value="0" />
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="mastheadOffsetY">上下</label><b id="mastheadOffsetYValue" data-reset-target="mastheadOffsetY" title="双击恢复默认">0px</b></div>
+                      <input type="range" id="mastheadOffsetY" min="-120" max="480" step="4" value="0" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="dhTimeout">等待上限</label>
-                    <select id="dhTimeout">
-                      <option value="60">60 分钟</option>
-                      <option value="120">120 分钟</option>
-                      <option value="180">180 分钟</option>
-                    </select>
+                  <div class="param-card">
+                    <div class="param-card-head">
+                      <span>副标（系列副标/幕标题）</span>
+                      <button class="btn tiny ghost" id="resetTitleBar" type="button">重置</button>
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="titleBarScale">大小</label><b id="titleBarScaleValue" data-reset-target="titleBarScale" title="双击恢复默认">100%</b></div>
+                      <input type="range" id="titleBarScale" min="50" max="180" step="2" value="100" />
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="titleBarOffsetX">左右</label><b id="titleBarOffsetXValue" data-reset-target="titleBarOffsetX" title="双击恢复默认">0px</b></div>
+                      <input type="range" id="titleBarOffsetX" min="-320" max="320" step="4" value="0" />
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="titleBarOffsetY">上下</label><b id="titleBarOffsetYValue" data-reset-target="titleBarOffsetY" title="双击恢复默认">0px</b></div>
+                      <input type="range" id="titleBarOffsetY" min="-280" max="360" step="4" value="0" />
+                    </div>
                   </div>
                 </div>
-                <p class="io-hint" id="dhHint">选择视频素材后可开启。首次运行需在 Kaggle 完成依赖安装，约 40–55 分钟。</p>
+                <p class="io-hint">正标与副标支持在“创作”页输入回车手动换行；单幕副标题可在左侧预览下方直接改写；双击滑杆数值可快速归零。</p>
               </div>
-              <div id="avatarFields" class="avatar-fields hidden">
-                <div class="avatar-source">
-                  <label class="avatar-upload" for="avatarFile">
-                    <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime" hidden />
-                    <span>＋ 上传素材</span>
-                  </label>
-                  <select id="avatarSelect"><option value="">选择已有素材</option></select>
-                </div>
-                <div class="range-field">
-                  <div class="range-head"><label for="avatarWidth">头像占比</label><b id="avatarWidthValue">34%</b></div>
-                  <input type="range" id="avatarWidth" min="12" max="70" step="1" value="34" />
-                </div>
-                <div class="avatar-grid-row">
-                  <div class="anchor-grid" id="anchorGrid">
-                    <button data-x="0.18" data-y="0.2" type="button" aria-label="左上"></button>
-                    <button data-x="0.5" data-y="0.2" type="button" aria-label="上"></button>
-                    <button data-x="0.82" data-y="0.2" type="button" aria-label="右上"></button>
-                    <button data-x="0.18" data-y="0.5" type="button" aria-label="左"></button>
-                    <button data-x="0.5" data-y="0.5" type="button" aria-label="中"></button>
-                    <button data-x="0.82" data-y="0.5" type="button" aria-label="右"></button>
-                    <button data-x="0.18" data-y="0.78" type="button" aria-label="左下"></button>
-                    <button data-x="0.5" data-y="0.78" type="button" aria-label="下"></button>
-                    <button data-x="0.82" data-y="0.78" type="button" aria-label="右下"></button>
+
+              <div class="layout-pane" data-layout-pane="body">
+                <div class="preset-head">
+                  <span class="muted small">正文排版</span>
+                  <div class="card-head-tools">
+                    <b class="mini-tag" id="bodyScaleTag">100%</b>
+                    <button class="btn tiny ghost" id="resetBody" type="button">重置</button>
                   </div>
-                  <div class="anchor-fields">
-                    <div class="range-field compact">
-                      <div class="range-head"><label for="avatarX">水平</label><b id="avatarXValue">50%</b></div>
-                      <input type="range" id="avatarX" min="0" max="100" step="1" value="50" />
-                    </div>
-                    <div class="range-field compact">
-                      <div class="range-head"><label for="avatarY">垂直</label><b id="avatarYValue">76%</b></div>
-                      <input type="range" id="avatarY" min="0" max="100" step="1" value="76" />
-                    </div>
-                    <div class="range-field compact">
-                      <div class="range-head"><label for="avatarGap">避让间距</label><b id="avatarGapValue">24px</b></div>
-                      <input type="range" id="avatarGap" min="0" max="80" step="4" value="24" />
-                    </div>
+                </div>
+                <div class="param-grid-2">
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="bodyScale">正文缩放</label><b id="bodyScaleValue" data-reset-target="bodyScale" title="双击恢复默认">100%</b></div>
+                    <input type="range" id="bodyScale" min="60" max="160" step="2" value="100" />
+                  </div>
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="bodyWidth">正文宽度</label><b id="bodyWidthValue" data-reset-target="bodyWidth" title="双击恢复默认">100%</b></div>
+                    <input type="range" id="bodyWidth" min="50" max="115" step="2" value="100" />
+                  </div>
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="bodyOffsetX">正文左右</label><b id="bodyOffsetXValue" data-reset-target="bodyOffsetX" title="双击恢复默认">0px</b></div>
+                    <input type="range" id="bodyOffsetX" min="-260" max="260" step="4" value="0" />
+                  </div>
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="bodyOffsetY">正文上下</label><b id="bodyOffsetYValue" data-reset-target="bodyOffsetY" title="双击恢复默认">0px</b></div>
+                    <input type="range" id="bodyOffsetY" min="-400" max="400" step="4" value="0" />
+                  </div>
+                </div>
+                <p class="io-hint">正文已自动垂直居中并带防溢出保护，滑杆用于小幅微调；双击数值可归零。</p>
+              </div>
+
+              <div class="layout-pane" data-layout-pane="subtitle">
+                <div class="preset-head">
+                  <span class="muted small">字幕位置与字号</span>
+                  <div class="card-head-tools">
+                    <b class="mini-tag" id="subtitlePlacementTag">自动避让</b>
+                    <button class="btn tiny ghost" id="resetSubtitle" type="button">重置</button>
                   </div>
                 </div>
                 <div class="two-fields">
                   <div class="field">
-                    <label for="avatarShape">裁切形状</label>
-                    <select id="avatarShape">
-                      <option value="rounded">圆角</option>
-                      <option value="circle">圆形</option>
-                      <option value="ellipse">椭圆</option>
-                      <option value="square">方形</option>
-                      <option value="diamond">菱形</option>
-                      <option value="hexagon">六边形</option>
+                    <label for="subtitlePlacement">垂直位置</label>
+                    <select id="subtitlePlacement">
+                      <option value="auto">自动避让</option>
+                      <option value="bottom">底部</option>
+                      <option value="middle">居中</option>
+                      <option value="top">顶部</option>
                     </select>
                   </div>
                   <div class="field">
-                    <label for="avatarMotion">动效</label>
-                    <select id="avatarMotion">
-                      <option value="float">轻微浮动</option>
-                      <option value="breathe">呼吸缩放</option>
-                      <option value="none">静止</option>
+                    <label for="subtitleAlign">对齐方式</label>
+                    <select id="subtitleAlign">
+                      <option value="center">居中</option>
+                      <option value="left">左对齐</option>
+                      <option value="right">右对齐</option>
                     </select>
                   </div>
                 </div>
-                <div class="two-fields border-fields">
+                <div class="param-grid-2">
                   <div class="range-field compact">
-                    <div class="range-head"><label for="borderWidth">描边粗细</label><b id="borderWidthValue">4px</b></div>
-                    <input type="range" id="borderWidth" min="0" max="24" step="1" value="4" />
+                    <div class="range-head"><label for="subtitleFontSize">字幕字号</label><b id="subtitleFontSizeValue" data-reset-target="subtitleFontSize" title="双击恢复默认">54px</b></div>
+                    <input type="range" id="subtitleFontSize" min="34" max="80" step="2" value="54" />
                   </div>
-                  <div class="field">
-                    <label for="borderColor">描边颜色</label>
-                    <div class="color-field">
-                      <input type="color" id="borderColor" value="#e8a33d" />
-                      <span id="borderColorValue">#E8A33D</span>
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="subtitleOffsetX">左右微调</label><b id="subtitleOffsetXValue" data-reset-target="subtitleOffsetX" title="双击恢复默认">0px</b></div>
+                    <input type="range" id="subtitleOffsetX" min="-240" max="240" step="4" value="0" />
+                  </div>
+                  <div class="range-field compact">
+                    <div class="range-head"><label for="subtitleOffsetY">上下微调</label><b id="subtitleOffsetYValue" data-reset-target="subtitleOffsetY" title="双击恢复默认">0px</b></div>
+                    <input type="range" id="subtitleOffsetY" min="-300" max="300" step="4" value="0" />
+                  </div>
+                </div>
+                <p class="io-hint">「自动避让」会按头像位置自动摆放；其余位置可自由微调，渲染时同步烧录。</p>
+              </div>
+
+              <div class="layout-pane" data-layout-pane="avatar">
+                <div class="segmented" id="modeSeg">
+                  <button data-mode="none" class="active" type="button">纯文案</button>
+                  <button data-mode="image" type="button">动画+头像</button>
+                  <button data-mode="video" type="button">动画+数字人</button>
+                </div>
+                <div class="dh-block" id="dhBlock">
+                  <label class="switch-row compact">
+                    <input type="checkbox" id="dhEnabled" />
+                    <span class="switch"></span>
+                    <span>
+                      <b>Kaggle 生成口型数字人</b>
+                      <small>配音完成后，用上方“数字人参考”视频生成对口型片段，再自动进入动画与成片。</small>
+                    </span>
+                  </label>
+                  <div class="two-fields dh-fields" id="dhFields">
+                    <div class="field">
+                      <label for="dhVariant">数字人版本</label>
+                      <select id="dhVariant">
+                        <option value="closeup">半身近景</option>
+                        <option value="fullbody">全身</option>
+                        <option value="auto">自动选择</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="dhTimeout">等待上限</label>
+                      <select id="dhTimeout">
+                        <option value="60">60 分钟</option>
+                        <option value="120">120 分钟</option>
+                        <option value="180">180 分钟</option>
+                      </select>
                     </div>
                   </div>
+                  <p class="io-hint" id="dhHint">选择视频素材后可开启。首次运行需在 Kaggle 完成依赖安装，约 40–55 分钟。</p>
                 </div>
-                <label class="check inline-check"><input type="checkbox" id="frameInput" checked />头像投影</label>
-                <label class="check inline-check"><input type="checkbox" id="avoidInput" checked />文字与字幕自动避让头像</label>
-              </div>
-              <div class="layout-params">
-                <div class="subtitle-block">
-                  <div class="preset-head">
-                    <span class="muted small">正文排版</span>
-                    <b class="mini-tag" id="bodyScaleTag">100%</b>
+                <div id="avatarFields" class="avatar-fields hidden">
+                  <div class="avatar-source">
+                    <label class="avatar-upload" for="avatarFile">
+                      <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime" hidden />
+                      <span id="avatarUploadLabel">＋ 上传素材</span>
+                    </label>
+                    <select id="avatarSelect"><option value="">选择已有素材</option></select>
                   </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="bodyScale">正文与章节号</label><b id="bodyScaleValue">100%</b></div>
-                    <input type="range" id="bodyScale" min="50" max="200" step="5" value="100" />
+                  <div class="param-grid-2">
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="avatarWidth">头像占比</label><b id="avatarWidthValue" data-reset-target="avatarWidth" title="双击恢复默认">34%</b></div>
+                      <input type="range" id="avatarWidth" min="12" max="70" step="1" value="34" />
+                    </div>
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="avatarGap">避让间距</label><b id="avatarGapValue" data-reset-target="avatarGap" title="双击恢复默认">24px</b></div>
+                      <input type="range" id="avatarGap" min="0" max="80" step="4" value="24" />
+                    </div>
                   </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="bodyOffsetY">正文上下</label><b id="bodyOffsetYValue">0px</b></div>
-                    <input type="range" id="bodyOffsetY" min="-960" max="960" step="10" value="0" />
-                  </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="bodyOffsetX">正文左右</label><b id="bodyOffsetXValue">0px</b></div>
-                    <input type="range" id="bodyOffsetX" min="-540" max="540" step="20" value="0" />
-                  </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="bodyWidth">正文宽度</label><b id="bodyWidthValue">100%</b></div>
-                    <input type="range" id="bodyWidth" min="40" max="120" step="5" value="100" />
-                  </div>
-                  <p class="io-hint">正文与章节号会一并缩放、移动；范围已覆盖整个正文区域，并同步到预览与成片渲染。</p>
-                </div>
-                <div class="subtitle-block">
-                  <div class="preset-head">
-                    <span class="muted small">字幕位置</span>
-                    <b class="mini-tag" id="subtitlePlacementTag">自动避让</b>
+                  <div class="avatar-grid-row">
+                    <div class="anchor-grid" id="anchorGrid">
+                      <button data-x="0.18" data-y="0.2" type="button" aria-label="左上"></button>
+                      <button data-x="0.5" data-y="0.2" type="button" aria-label="上"></button>
+                      <button data-x="0.82" data-y="0.2" type="button" aria-label="右上"></button>
+                      <button data-x="0.18" data-y="0.5" type="button" aria-label="左"></button>
+                      <button data-x="0.5" data-y="0.5" type="button" aria-label="中"></button>
+                      <button data-x="0.82" data-y="0.5" type="button" aria-label="右"></button>
+                      <button data-x="0.18" data-y="0.78" type="button" aria-label="左下"></button>
+                      <button data-x="0.5" data-y="0.78" type="button" aria-label="下"></button>
+                      <button data-x="0.82" data-y="0.78" type="button" aria-label="右下"></button>
+                    </div>
+                    <div class="anchor-fields">
+                      <div class="range-field compact">
+                        <div class="range-head"><label for="avatarX">水平</label><b id="avatarXValue" data-reset-target="avatarX" title="双击恢复默认">50%</b></div>
+                        <input type="range" id="avatarX" min="0" max="100" step="1" value="50" />
+                      </div>
+                      <div class="range-field compact">
+                        <div class="range-head"><label for="avatarY">垂直</label><b id="avatarYValue" data-reset-target="avatarY" title="双击恢复默认">76%</b></div>
+                        <input type="range" id="avatarY" min="0" max="100" step="1" value="76" />
+                      </div>
+                    </div>
                   </div>
                   <div class="two-fields">
                     <div class="field">
-                      <label for="subtitlePlacement">垂直位置</label>
-                      <select id="subtitlePlacement">
-                        <option value="auto">自动避让</option>
-                        <option value="bottom">底部</option>
-                        <option value="middle">居中</option>
-                        <option value="top">顶部</option>
+                      <label for="avatarShape">裁切形状</label>
+                      <select id="avatarShape">
+                        <option value="rounded">圆角</option>
+                        <option value="circle">圆形</option>
+                        <option value="ellipse">椭圆</option>
+                        <option value="square">方形</option>
+                        <option value="diamond">菱形</option>
+                        <option value="hexagon">六边形</option>
                       </select>
                     </div>
                     <div class="field">
-                      <label for="subtitleAlign">对齐方式</label>
-                      <select id="subtitleAlign">
-                        <option value="center">居中</option>
-                        <option value="left">左对齐</option>
-                        <option value="right">右对齐</option>
+                      <label for="avatarMotion">动效</label>
+                      <select id="avatarMotion">
+                        <option value="float">轻微浮动</option>
+                        <option value="breathe">呼吸缩放</option>
+                        <option value="none">静止</option>
                       </select>
                     </div>
                   </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="subtitleOffsetY">上下微调</label><b id="subtitleOffsetYValue">0px</b></div>
-                    <input type="range" id="subtitleOffsetY" min="-360" max="360" step="4" value="0" />
+                  <div class="two-fields border-fields">
+                    <div class="range-field compact">
+                      <div class="range-head"><label for="borderWidth">描边粗细</label><b id="borderWidthValue" data-reset-target="borderWidth" title="双击恢复默认">4px</b></div>
+                      <input type="range" id="borderWidth" min="0" max="24" step="1" value="4" />
+                    </div>
+                    <div class="field">
+                      <label for="borderColor">描边颜色</label>
+                      <div class="color-field">
+                        <input type="color" id="borderColor" value="#e8a33d" />
+                        <span id="borderColorValue">#E8A33D</span>
+                      </div>
+                    </div>
                   </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="subtitleOffsetX">左右微调</label><b id="subtitleOffsetXValue">0px</b></div>
-                    <input type="range" id="subtitleOffsetX" min="-300" max="300" step="4" value="0" />
-                  </div>
-                  <div class="range-field compact">
-                    <div class="range-head"><label for="subtitleFontSize">字幕字号</label><b id="subtitleFontSizeValue">54px</b></div>
-                    <input type="range" id="subtitleFontSize" min="34" max="80" step="2" value="54" />
-                  </div>
-                  <p class="io-hint">「自动避让」会按头像位置自动摆放；其余位置可自由微调，渲染时同步烧录。</p>
+                  <label class="check inline-check"><input type="checkbox" id="frameInput" checked />头像投影</label>
+                  <label class="check inline-check"><input type="checkbox" id="avoidInput" checked />文字与字幕自动避让头像</label>
                 </div>
               </div>
-              <div class="preset-block">
-                <div class="preset-head">
-                  <span class="muted small">布局预设</span>
-                  <button id="presetSave" class="btn tiny ghost" type="button">保存为预设</button>
+
+              <div class="layout-pane" data-layout-pane="preset">
+                <div class="preset-block">
+                  <div class="preset-head">
+                    <span class="muted small">布局预设</span>
+                    <button id="presetSave" class="btn tiny ghost" type="button">保存为预设</button>
+                  </div>
+                  <div class="preset-row">
+                    <select id="presetSelect"><option value="">选择预设</option></select>
+                    <button id="presetApply" class="btn tiny" type="button">套用</button>
+                    <button id="presetDelete" class="btn tiny ghost" type="button">删除</button>
+                  </div>
                 </div>
-                <div class="preset-row">
-                  <select id="presetSelect"><option value="">选择预设</option></select>
-                  <button id="presetApply" class="btn tiny" type="button">套用</button>
-                  <button id="presetDelete" class="btn tiny ghost" type="button">删除</button>
+              </div>
+            </div>
+
+            <div class="card aspect-mini-card">
+              <div class="aspect-row">
+                <div class="card-head"><span>成片画幅</span></div>
+                <div class="segmented" id="aspectRatioSeg">
+                  <button data-aspect="9:16" class="active" type="button">9:16 竖屏</button>
+                  <button data-aspect="3:4" type="button">3:4 竖屏</button>
+                  <button data-aspect="16:9" type="button">16:9 横屏</button>
+                  <button data-aspect="4:3" type="button">4:3 横屏</button>
+                  <button data-aspect="1:1" type="button">1:1 方形</button>
                 </div>
+              </div>
+              <div class="aspect-row">
+                <div class="card-head"><span>配图取向</span></div>
+                <div class="segmented" id="photoOrientationSeg">
+                  <button data-orientation="match" class="active" type="button">跟随画幅</button>
+                  <button data-orientation="portrait" type="button">竖图</button>
+                  <button data-orientation="landscape" type="button">横图</button>
+                  <button data-orientation="any" type="button">不限</button>
+                </div>
+                <span class="mini-tag" id="photoOrientationBadge">自动：竖图</span>
+              </div>
+              <div class="aspect-row aspect-check-row">
+                <label class="check inline-check"><input type="checkbox" id="avoidTextPhotos" checked />避开多字图片（自动识别并压后海报、截图与大字封面）</label>
               </div>
             </div>
 
@@ -592,6 +701,34 @@
                 </div>
               </div>
               <p class="muted small ai-note">兼容 OpenAI 协议的服务都能用：DeepSeek、通义、Ollama 等只需改接口地址与模型名。Key 取环境变量，未设置时回退规则版。</p>
+            </div>
+
+            <div class="card prompt-rules-card" id="promptRulesCard">
+              <div class="card-head">
+                <span>自定义 Prompt 规则（防跑偏）</span>
+                <span class="mini-tag" id="prSummaryTag">未设置</span>
+              </div>
+              <p class="muted small">保存后自动附加到内置 AI 分镜、外部导演导出 Prompt 与 AI 动效请求中，与「后台配置」共享同一份规则。</p>
+              <div class="pr-tabs" id="prTabs" role="tablist">
+                <button class="active" data-pr-tab="global" type="button">公共规则<em id="prBadgeGlobal">0</em></button>
+                <button data-pr-tab="storyboard" type="button">分镜规则<em id="prBadgeStoryboard">0</em></button>
+                <button data-pr-tab="motion" type="button">动效规则<em id="prBadgeMotion">0</em></button>
+              </div>
+              <textarea id="prEditor" class="pr-editor" rows="4" placeholder="填写想约束 AI 的固定要求，比如竖屏纵向优先、标题字数限制、配图偏好等…"></textarea>
+              <div class="pr-foot">
+                <span class="muted small" id="prHint">追加到所有内置 AI 与外部导演请求末尾</span>
+                <span class="pr-meta">
+                  <em id="prCount">0 / 2400 字</em>
+                  <span class="save-state" id="prSaveState">已保存</span>
+                </span>
+              </div>
+              <div class="pr-presets" id="prPresets"></div>
+              <div class="pr-actions">
+                <button id="prSaveBtn" class="btn small primary" type="button">保存规则</button>
+                <button id="prClearBtn" class="btn small ghost" type="button">清空本项</button>
+                <button id="prInspectBtn" class="btn small ghost" type="button">查看完整 Prompt</button>
+                <a class="btn small ghost" href="/admin" target="_blank" rel="noopener">后台配置</a>
+              </div>
             </div>
 
             <div class="card">
@@ -659,6 +796,7 @@
           </div>
           <div class="head-note run-head-tools">
             <span id="runStatus">空闲</span>
+            <button class="btn tiny" id="rerenderAnimBtn" type="button">仅重渲动画</button>
             <button class="btn tiny ghost" id="restartBtn" type="button">从头生成</button>
           </div>
         </div>
@@ -678,6 +816,11 @@
               <div><span>时长</span><b id="runDuration">—</b></div>
               <div><span>大小</span><b id="runSize">—</b></div>
             </div>
+          </div>
+
+          <div class="reuse-bar">
+            <label class="check"><input type="checkbox" id="reuseVoiceCheck" checked /><span id="reuseVoiceHint">文案不变时复用已有配音</span></label>
+            <label class="check"><input type="checkbox" id="reuseDhCheck" checked /><span id="reuseDhHint">复用已有数字人（跳过重新合成）</span></label>
           </div>
 
           <div class="run-progress">
@@ -716,6 +859,7 @@
             </div>
             <video id="resultVideo" class="result-video hidden" controls playsinline></video>
             <div class="result-meta" id="resultMeta"></div>
+            <div class="qa-card hidden" id="qaCard"></div>
             <div class="result-actions">
               <button class="btn small ghost" id="openFolder" type="button">打开文件夹</button>
               <a class="btn small primary hidden" id="downloadVideo" href="#" download>下载成片</a>
@@ -765,6 +909,7 @@
         <button data-px="storyboard" class="active" type="button">分镜</button>
         <button data-px="motion" type="button">全片动效</button>
         <button data-px="scene" type="button">单幕动效</button>
+        <button data-px="director" type="button">外部导演</button>
       </div>
       <div class="px-body">
         <div class="px-scene-row hidden" id="pxSceneRow">
@@ -774,10 +919,10 @@
         <p class="px-note hidden" id="pxNote"></p>
         <div class="px-params" id="pxParams"></div>
         <section class="px-block">
-          <div class="px-block-head"><span>系统规则</span><span class="px-count" id="pxSystemCount"></span></div>
+          <div class="px-block-head"><span id="pxSystemLabel">系统规则</span><span class="px-count" id="pxSystemCount"></span></div>
           <pre class="px-pre" id="pxSystem"></pre>
         </section>
-        <section class="px-block">
+        <section class="px-block" id="pxUserBlock">
           <div class="px-block-head"><span>请求内容</span><span class="px-count" id="pxUserCount"></span></div>
           <pre class="px-pre" id="pxUser"></pre>
         </section>
