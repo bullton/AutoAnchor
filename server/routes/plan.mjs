@@ -29,6 +29,7 @@ import {
   renderSceneStill,
   requireFreshStoryboard,
   resetMotion,
+  resetStoryboardArtifacts,
   runStoryboardPrep,
   sceneList,
   storedPlan,
@@ -66,6 +67,23 @@ export async function handlePlanRoutes(req, res, { pathname, url }) {
       reason: String(body.reason || ""),
     });
     sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === "/api/storyboard/reset" && req.method === "POST") {
+    const body = await readBody(req);
+    try {
+      const result = await resetStoryboardArtifacts({
+        keepExternalPlan: body.keepExternalPlan === true,
+        clearPhotoCache: body.clearPhotoCache !== false,
+        clearMatchingRuns: body.clearMatchingRuns === true,
+        regenerate: body.regenerate !== false,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const code = /正在生成|运行中/.test(err?.message || "") ? 409 : 400;
+      sendJson(res, code, { error: err?.message || String(err) });
+    }
     return true;
   }
 

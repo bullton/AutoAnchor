@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { createAppServer } from "../server.mjs";
+import { state } from "../server/context.mjs";
+import { resetStoryboardArtifacts } from "../server/services/plan-motion.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -167,4 +170,196 @@ test("modular server routes preserve API contracts, masking, SSRF guard, and sta
   assert.equal(missingRes.status, 404);
   const missingData = missingRes.json();
   assert.equal(missingData.error, "Not found");
+});
+
+function createIsolatedResetFixture(hash = "abc123def4567890") {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-reset-"));
+  const outputDir = path.join(root, "output");
+  const runsDir = path.join(outputDir, "runs");
+  const previewDir = path.join(outputDir, "previews");
+  const photoDir = path.join(root, "assets", "photos");
+  const remotionPhotoDir = path.join(root, "remotion", "public", "photos");
+  const materialFile = path.join(root, "assets", "materials", "manifest.json");
+  const slidesFile = path.join(outputDir, "slides.json");
+  const propsFile = path.join(outputDir, "props.json");
+  const planFile = path.join(outputDir, "plan.json");
+  const photoOverrideFile = path.join(root, "pipeline", "photo-overrides.json");
+  const sceneLayoutFile = path.join(root, "pipeline", "scene-layouts.json");
+  const seriesFile = path.join(root, "input", "series.json");
+  const resetMarkerFile = path.join(outputDir, ".reset-marker");
+
+  for (const dir of [outputDir, runsDir, previewDir, photoDir, remotionPhotoDir, path.dirname(materialFile), path.dirname(photoOverrideFile), path.dirname(seriesFile)]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const writeJsonFile = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
+  writeJsonFile(planFile, {
+    version: "storyboard.plan.v1",
+    meta: { source: "external", scriptHash: hash },
+    scenes: [{ sentences: [1], role: "hook", variant: "hero-backdrop", title: "Test", media: { photoKey: "ep-photo-1" } }],
+  });
+  writeJsonFile(slidesFile, {
+    meta: { scriptHash: hash },
+    slides: [{ id: "s01", speech: "Test" }],
+    scenes: [{ id: "sc01", photoKey: "ep-photo-1", photoSource: "network" }],
+  });
+  writeJsonFile(propsFile, {
+    meta: { scriptHash: hash },
+    scenes: [{ id: "sc01", photoKey: "ep-photo-1", photoSource: "network" }],
+  });
+  fs.writeFileSync(path.join(outputDir, "voice.wav"), "wav", "utf8");
+  fs.writeFileSync(path.join(outputDir, "final.mp4"), "mp4", "utf8");
+  fs.writeFileSync(path.join(previewDir, "still-0.png"), "png", "utf8");
+  writeJsonFile(photoOverrideFile, {
+    scriptHash: hash,
+    scenes: { sc01: { source: "network", network: { photoKey: "ep-photo-1" } } },
+  });
+  writeJsonFile(sceneLayoutFile, { version: 1, scriptHash: hash, layouts: {} });
+  writeJsonFile(materialFile, { items: [{ id: "mat-custom-1", key: "mat-custom-1", chapter: "第一章" }] });
+  fs.writeFileSync(path.join(photoDir, "ep-photo-1.jpg"), "ep1", "utf8");
+  fs.writeFileSync(path.join(photoDir, "mat-custom-1.jpg"), "mat1", "utf8");
+  fs.writeFileSync(path.join(photoDir, "other-ep.jpg"), "other", "utf8");
+  writeJsonFile(path.join(photoDir, "manifest.json"), {
+    "ep-photo-1": { source: "https://example.com/1.jpg" },
+    "other-ep": { source: "https://example.com/2.jpg" },
+  });
+  fs.writeFileSync(path.join(remotionPhotoDir, "ep-photo-1.jpg"), "ep1-rem", "utf8");
+  writeJsonFile(seriesFile, { title: "Auto", tagline: "Manual", scriptHash: hash, autoTitle: true, autoTagline: false });
+
+  let savedMotion = null;
+  let resetTimestamp = 0;
+  const removedRunIds = [];
+  const overrides = {
+    outputDir,
+    runsDir,
+    previewDir,
+    photoDir,
+    remotionPhotoDir,
+    materialFile,
+    slidesFile,
+    propsFile,
+    planFile,
+    photoOverrideFile,
+    sceneLayoutFile,
+    seriesFile,
+    resetMarkerFile,
+    currentHash: hash,
+    writeMotion: (cfg) => {
+      savedMotion = cfg;
+    },
+    onResetAt: (ts) => {
+      resetTimestamp = ts;
+    },
+    onRunRemoved: (id) => {
+      removedRunIds.push(id);
+    },
+    runPrep: async () => ({ state: "idle", started: false }),
+  };
+
+  return {
+    root,
+    outputDir,
+    runsDir,
+    previewDir,
+    photoDir,
+    remotionPhotoDir,
+    slidesFile,
+    propsFile,
+    planFile,
+    photoOverrideFile,
+    sceneLayoutFile,
+    seriesFile,
+    resetMarkerFile,
+    overrides,
+    getSavedMotion: () => savedMotion,
+    getResetTimestamp: () => resetTimestamp,
+    removedRunIds,
+  };
+}
+
+test("resetStoryboardArtifacts keeps external plan and clears episode cache safely", async () => {
+  const fx = createIsolatedResetFixture();
+  try {
+    const res = await resetStoryboardArtifacts(
+      { keepExternalPlan: true, clearPhotoCache: true, clearMatchingRuns: false, regenerate: false },
+      fx.overrides,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.keptExternalPlan, true);
+    assert.equal(res.removedPhotos, 1);
+
+    assert.equal(fs.existsSync(fx.planFile), true);
+    assert.equal(fs.existsSync(fx.slidesFile), false);
+    assert.equal(fs.existsSync(fx.propsFile), false);
+    assert.equal(fs.existsSync(path.join(fx.outputDir, "voice.wav")), false);
+    assert.equal(fs.existsSync(path.join(fx.outputDir, "final.mp4")), false);
+    assert.equal(fs.existsSync(path.join(fx.previewDir, "still-0.png")), false);
+    assert.equal(fs.existsSync(fx.photoOverrideFile), false);
+    assert.equal(fs.existsSync(fx.sceneLayoutFile), false);
+
+    assert.equal(fs.existsSync(path.join(fx.photoDir, "ep-photo-1.jpg")), false);
+    assert.equal(fs.existsSync(path.join(fx.remotionPhotoDir, "ep-photo-1.jpg")), false);
+    assert.equal(fs.existsSync(path.join(fx.photoDir, "mat-custom-1.jpg")), true);
+    assert.equal(fs.existsSync(path.join(fx.photoDir, "other-ep.jpg")), true);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(fx.photoDir, "manifest.json"), "utf8"));
+    assert.equal("ep-photo-1" in manifest, false);
+    assert.equal("other-ep" in manifest, true);
+
+    assert.deepEqual(fx.getSavedMotion()?.assignments, {});
+    assert.ok(fx.getResetTimestamp() > 0);
+    assert.equal(fs.existsSync(fx.resetMarkerFile), true);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("resetStoryboardArtifacts clears external plan, matching runs, and auto series while preserving photo cache when disabled", async () => {
+  const hash = "abc123def4567890";
+  const fx = createIsolatedResetFixture(hash);
+  try {
+    const matchRun = path.join(fx.runsDir, "20261130-100000");
+    const otherRun = path.join(fx.runsDir, "20261130-090000");
+    fs.mkdirSync(matchRun, { recursive: true });
+    fs.mkdirSync(otherRun, { recursive: true });
+    fs.writeFileSync(path.join(matchRun, "job.json"), JSON.stringify({ id: "20261130-100000", scriptHash: hash }), "utf8");
+    fs.writeFileSync(path.join(otherRun, "job.json"), JSON.stringify({ id: "20261130-090000", scriptHash: "differenthash000" }), "utf8");
+
+    const res = await resetStoryboardArtifacts(
+      { keepExternalPlan: false, clearPhotoCache: false, clearMatchingRuns: true, regenerate: false },
+      fx.overrides,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.keptExternalPlan, false);
+    assert.equal(res.removedPhotos, 0);
+    assert.deepEqual(res.removedRuns, ["20261130-100000"]);
+    assert.deepEqual(fx.removedRunIds, ["20261130-100000"]);
+
+    assert.equal(fs.existsSync(fx.planFile), false);
+    assert.equal(fs.existsSync(path.join(fx.photoDir, "ep-photo-1.jpg")), true);
+    assert.equal(fs.existsSync(matchRun), false);
+    assert.equal(fs.existsSync(otherRun), true);
+
+    const series = JSON.parse(fs.readFileSync(fx.seriesFile, "utf8"));
+    assert.equal(series.title, "");
+    assert.equal(series.tagline, "Manual");
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/storyboard/reset rejects with 409 while a job is running", async () => {
+  const server = createAppServer();
+  const prevJob = state.activeJob;
+  state.activeJob = { running: true };
+  try {
+    const res = await dispatch(server, "POST", "/api/storyboard/reset", {
+      body: { keepExternalPlan: true, clearPhotoCache: true, regenerate: false },
+    });
+    assert.equal(res.status, 409);
+    const data = res.json();
+    assert.match(data.error || "", /正在生成/);
+  } finally {
+    state.activeJob = prevJob;
+  }
 });

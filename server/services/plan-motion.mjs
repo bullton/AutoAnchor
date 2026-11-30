@@ -2,14 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { readVideoSpec, resolveVideoSpec } from "../../pipeline/config.mjs";
-import { alignEmphasisCues, normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
+import { PHOTO_EXTS, alignEmphasisCues, normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
 import { resolvePropsStyle } from "../../pipeline/style-packs.mjs";
 import {
   ASPECT_RATIO_IDS,
   AVATAR_DIR,
   LAYOUT_CONFIG,
   MASTHEAD_MODES,
+  MATERIAL_FILE,
   MOTION_IDS,
+  OUTPUT_DIR,
+  PHOTO_DIR,
   PHOTO_ORIENTATION_IDS,
   PHOTO_OVERRIDE_FILE,
   PIPELINE_ROOT,
@@ -18,7 +21,11 @@ import {
   PROPS_FILE,
   REMOTION_CLI,
   REMOTION_DIR,
+  RESET_MARKER_FILE,
+  RUNS_DIR,
+  SCENE_LAYOUT_FILE,
   SCRIPT_FILE,
+  SERIES_FILE,
   SLIDES_FILE,
   STYLE_IDS,
   UI_CONFIG,
@@ -27,6 +34,7 @@ import {
   currentScriptHash,
   fileOk,
   hydrateGlobalFromLatestRun,
+  isInsideDir,
   loadScript,
   loadSeries,
   motionLib,
@@ -306,6 +314,291 @@ export async function runStoryboardPrep({ force = false, autoMotion = true, reas
     });
   });
   return { ...prepState(), started: true };
+}
+
+function collectEpisodePhotoKeys({
+  planData,
+  slidesData,
+  propsData,
+  overrideData,
+  materialKeys,
+  currentHash,
+}) {
+  const keys = new Set();
+  const addKey = (raw) => {
+    const key = String(raw || "").trim();
+    if (!key || key === "topic" || materialKeys.has(key)) return;
+    if (!/^[A-Za-z0-9._-]+$/.test(key)) return;
+    keys.add(key);
+  };
+
+  if (Array.isArray(planData?.scenes)) {
+    for (const scene of planData.scenes) {
+      addKey(scene?.media?.photoKey);
+      addKey(scene?.photoKey);
+    }
+  }
+  for (const payload of [slidesData, propsData]) {
+    if (!Array.isArray(payload?.scenes)) continue;
+    for (const scene of payload.scenes) {
+      if (scene?.photoSource === "material" || scene?.materialName) continue;
+      addKey(scene?.photoKey);
+      addKey(scene?.networkPhotoKey);
+    }
+  }
+  if (overrideData?.scriptHash === currentHash && overrideData?.scenes && typeof overrideData.scenes === "object") {
+    for (const override of Object.values(overrideData.scenes)) {
+      if (override?.source === "network") {
+        addKey(override?.network?.photoKey);
+      }
+    }
+  }
+  return [...keys];
+}
+
+export async function resetStoryboardArtifacts(options = {}, overrides = null) {
+  const keepExternalPlan = Boolean(options.keepExternalPlan);
+  const clearPhotoCache = options.clearPhotoCache !== false;
+  const clearMatchingRuns = options.clearMatchingRuns === true;
+  const regenerate = options.regenerate !== false;
+
+  if (!overrides) {
+    if (state.activeJob?.running) throw new Error("视频正在生成，暂时不能清空产物");
+    if (state.storyboardPrep?.state === "running") throw new Error("分镜正在生成，请稍候再试");
+  }
+
+  const pathsCfg = {
+    outputDir: overrides?.outputDir || OUTPUT_DIR,
+    runsDir: overrides?.runsDir || RUNS_DIR,
+    previewDir: overrides?.previewDir || PREVIEW_DIR,
+    photoDir: overrides?.photoDir || PHOTO_DIR,
+    remotionPhotoDir: overrides?.remotionPhotoDir || path.join(REMOTION_DIR, "public", "photos"),
+    materialFile: overrides?.materialFile || MATERIAL_FILE,
+    slidesFile: overrides?.slidesFile || SLIDES_FILE,
+    propsFile: overrides?.propsFile || PROPS_FILE,
+    planFile: overrides?.planFile || PLAN_FILE,
+    photoOverrideFile: overrides?.photoOverrideFile || PHOTO_OVERRIDE_FILE,
+    sceneLayoutFile: overrides?.sceneLayoutFile || SCENE_LAYOUT_FILE,
+    seriesFile: overrides?.seriesFile || SERIES_FILE,
+    resetMarkerFile: overrides?.resetMarkerFile || RESET_MARKER_FILE,
+    currentHash: typeof overrides?.currentHash === "string" ? overrides.currentHash : currentScriptHash(),
+    writeMotion: overrides?.writeMotion || ((cfg) => motionLib.writeMotion(cfg)),
+    onResetAt:
+      overrides?.onResetAt ||
+      ((now) => {
+        state.resetAt = now;
+        state.storyboardPrep = null;
+      }),
+    onRunRemoved:
+      overrides?.onRunRemoved ||
+      ((id) => {
+        if (state.currentJob?.id === id) state.currentJob = null;
+      }),
+    runPrep: overrides?.runPrep || ((opts) => runStoryboardPrep(opts)),
+  };
+
+  const materialManifest = readJson(pathsCfg.materialFile, null);
+  const materialKeys = new Set(
+    (Array.isArray(materialManifest?.items) ? materialManifest.items : [])
+      .map((item) => String(item?.key || "").trim())
+      .filter(Boolean),
+  );
+  const planData = readJson(pathsCfg.planFile, null);
+  const slidesData = readJson(pathsCfg.slidesFile, null);
+  const propsData = readJson(pathsCfg.propsFile, null);
+  const overrideData = readJson(pathsCfg.photoOverrideFile, null);
+
+  const photoKeys = collectEpisodePhotoKeys({
+    planData,
+    slidesData,
+    propsData,
+    overrideData,
+    materialKeys,
+    currentHash: pathsCfg.currentHash,
+  });
+
+  const hasExternalPlan = Boolean(
+    planData?.meta?.source === "external" && Array.isArray(planData?.scenes) && planData.scenes.length,
+  );
+  const keptExternalPlan = Boolean(keepExternalPlan && hasExternalPlan);
+
+  const removedFiles = [];
+  const removeIfExists = (target, baseDir, label) => {
+    if (!isInsideDir(target, baseDir) || !fs.existsSync(target)) return false;
+    fs.rmSync(target, { force: true });
+    if (label) removedFiles.push(label);
+    return true;
+  };
+
+  const outputArtifacts = [
+    "slides.json",
+    "props.json",
+    "plan.ai.json",
+    ".motion-preview-props.json",
+    ".scene-still-props.json",
+    "voice.wav",
+    "timeline.json",
+    "avatar.mp4",
+    "digital-human.json",
+    "slides.mp4",
+    "subtitles.ass",
+    "subtitles.srt",
+    "final.mp4",
+    "qa-report.json",
+    "qa-contact-sheet.jpg",
+  ];
+  for (const name of outputArtifacts) {
+    removeIfExists(path.join(pathsCfg.outputDir, name), pathsCfg.outputDir, `output/${name}`);
+  }
+  removeIfExists(pathsCfg.slidesFile, pathsCfg.outputDir, null);
+  removeIfExists(pathsCfg.propsFile, pathsCfg.outputDir, null);
+  if (!keptExternalPlan) {
+    const planBase = path.basename(pathsCfg.planFile);
+    if (isInsideDir(pathsCfg.planFile, pathsCfg.outputDir) && fs.existsSync(pathsCfg.planFile)) {
+      fs.rmSync(pathsCfg.planFile, { force: true });
+      removedFiles.push(`output/${planBase}`);
+    }
+  }
+
+  try {
+    if (fs.existsSync(pathsCfg.previewDir)) {
+      for (const entry of fs.readdirSync(pathsCfg.previewDir)) {
+        const target = path.join(pathsCfg.previewDir, entry);
+        if (isInsideDir(target, pathsCfg.previewDir)) {
+          fs.rmSync(target, { recursive: true, force: true });
+        }
+      }
+    }
+  } catch {}
+
+  if (fs.existsSync(pathsCfg.photoOverrideFile)) {
+    fs.rmSync(pathsCfg.photoOverrideFile, { force: true });
+    removedFiles.push("pipeline/photo-overrides.json");
+  }
+  if (fs.existsSync(pathsCfg.sceneLayoutFile)) {
+    fs.rmSync(pathsCfg.sceneLayoutFile, { force: true });
+    removedFiles.push("pipeline/scene-layouts.json");
+  }
+
+  pathsCfg.writeMotion({
+    version: 1,
+    recipes: {},
+    assignments: {},
+    locks: {},
+    auto: null,
+    source: null,
+  });
+
+  if (!keptExternalPlan) {
+    const savedSeries = readJson(pathsCfg.seriesFile, null);
+    if (savedSeries && typeof savedSeries === "object") {
+      const title = String(savedSeries.title || "");
+      const tagline = String(savedSeries.tagline || "");
+      const fallbackAuto = savedSeries.auto === true;
+      const autoTitle =
+        savedSeries.autoTitle !== undefined ? Boolean(savedSeries.autoTitle) : title ? fallbackAuto : true;
+      const autoTagline =
+        savedSeries.autoTagline !== undefined ? Boolean(savedSeries.autoTagline) : tagline ? fallbackAuto : true;
+      if (autoTitle || autoTagline) {
+        writeJson(pathsCfg.seriesFile, {
+          title: autoTitle ? "" : title,
+          tagline: autoTagline ? "" : tagline,
+          scriptHash: String(savedSeries.scriptHash || pathsCfg.currentHash || "").trim(),
+          autoTitle,
+          autoTagline,
+          auto: autoTitle && autoTagline,
+        });
+      }
+    }
+  }
+
+  let removedPhotos = 0;
+  if (clearPhotoCache && photoKeys.length) {
+    for (const key of photoKeys) {
+      for (const ext of PHOTO_EXTS) {
+        const cacheTarget = path.join(pathsCfg.photoDir, `${key}${ext}`);
+        if (isInsideDir(cacheTarget, pathsCfg.photoDir) && fs.existsSync(cacheTarget)) {
+          fs.rmSync(cacheTarget, { force: true });
+          removedPhotos += 1;
+        }
+        const remotionTarget = path.join(pathsCfg.remotionPhotoDir, `${key}${ext}`);
+        if (isInsideDir(remotionTarget, pathsCfg.remotionPhotoDir) && fs.existsSync(remotionTarget)) {
+          fs.rmSync(remotionTarget, { force: true });
+        }
+      }
+    }
+    const photoManifestFile = path.join(pathsCfg.photoDir, "manifest.json");
+    const photoManifest = readJson(photoManifestFile, null);
+    if (photoManifest && typeof photoManifest === "object" && !Array.isArray(photoManifest)) {
+      let changed = false;
+      for (const key of photoKeys) {
+        if (Object.prototype.hasOwnProperty.call(photoManifest, key)) {
+          delete photoManifest[key];
+          changed = true;
+        }
+      }
+      if (changed) writeJson(photoManifestFile, photoManifest);
+    }
+  }
+
+  const removedRuns = [];
+  if (clearMatchingRuns && pathsCfg.currentHash && fs.existsSync(pathsCfg.runsDir)) {
+    try {
+      for (const id of fs.readdirSync(pathsCfg.runsDir)) {
+        const runDir = path.join(pathsCfg.runsDir, id);
+        if (!isInsideDir(runDir, pathsCfg.runsDir)) continue;
+        let stat;
+        try {
+          stat = fs.statSync(runDir);
+        } catch {
+          continue;
+        }
+        if (!stat.isDirectory()) continue;
+        const jobHash = String(readJson(path.join(runDir, "job.json"), null)?.scriptHash || "");
+        const propsHash = String(readJson(path.join(runDir, "props.json"), null)?.meta?.scriptHash || "");
+        const slidesHash = String(readJson(path.join(runDir, "slides.json"), null)?.meta?.scriptHash || "");
+        if ([jobHash, propsHash, slidesHash].includes(pathsCfg.currentHash)) {
+          fs.rmSync(runDir, { recursive: true, force: true });
+          removedRuns.push(id);
+          pathsCfg.onRunRemoved(id);
+        }
+      }
+    } catch {}
+  }
+
+  const now = Date.now();
+  writeJson(pathsCfg.resetMarkerFile, {
+    at: now,
+    scriptHash: pathsCfg.currentHash,
+    keptExternalPlan,
+  });
+  pathsCfg.onResetAt(now);
+
+  let prep = null;
+  if (regenerate) {
+    prep = await pathsCfg.runPrep({
+      force: true,
+      autoMotion: true,
+      reason: keptExternalPlan ? "保留外部方案重置" : "清空重置",
+    });
+  } else if (!overrides) {
+    broadcast("prep", prepState());
+  }
+
+  return {
+    ok: true,
+    keptExternalPlan,
+    clearedPhotoCache: Boolean(clearPhotoCache),
+    clearedMatchingRuns: Boolean(clearMatchingRuns),
+    removedFiles,
+    removedPhotos,
+    removedRuns,
+    regenerated: Boolean(regenerate),
+    prep,
+    storyboard: overrides ? null : storyboardStatus(),
+    plan: overrides ? null : storedPlan(),
+    motion: overrides ? null : motionState(),
+  };
 }
 
 export function currentSentences() {

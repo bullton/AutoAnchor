@@ -2247,3 +2247,74 @@ input[type="range"]::-webkit-slider-thumb {
 .qa-checks { display: flex; flex-wrap: wrap; gap: 6px; }
 .qa-sheet { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
 .qa-sheet img { display: block; width: 100%; height: auto; }
+
+/* reset episode modal */
+.reset-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.reset-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.68);
+  backdrop-filter: blur(3px);
+}
+.reset-dialog {
+  position: relative;
+  width: min(540px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  background: var(--bg-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  animation: reset-in 0.16s ease-out;
+}
+@keyframes reset-in {
+  from { transform: translateY(8px) scale(0.98); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.reset-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.reset-head h2 { margin: 4px 0 4px; font-size: 18px; }
+.reset-head p { margin: 0; line-height: 1.5; }
+.reset-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.reset-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.reset-opt:hover { border-color: var(--line-strong); }
+.reset-opt.disabled { opacity: 0.48; cursor: not-allowed; }
+.reset-opt input { margin-top: 3px; flex: none; accent-color: var(--accent); }
+.reset-opt > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.reset-opt b { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.reset-opt span { font-size: 12px; color: var(--dim); line-height: 1.45; }
+.reset-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--line);
+}

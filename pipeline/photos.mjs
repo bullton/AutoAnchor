@@ -30,7 +30,7 @@ const PERSON_DESC = /\b(born|businessman|businesswoman|business magnate|entrepre
 
 const ACTION = new Set(["playing", "play", "instructing", "instruction", "training", "train", "small", "sided", "game", "games"]);
 const TEXT_HEAVY_META_RE =
-  /(海报|PPT|模板|截图|长图|流程图|思维导图|思维图|报价单|排行榜|公告|图解|一图看懂|课件|大字报|数据表|目录页|宣传单|infographic|poster|slide|slides|ppt|screenshot|flowchart|mindmap|diagram|brochure|flyer|banner|thumbnail|cover\s*template)/i;
+  /(海报|PPT|模板|截图|长图|流程图|思维导图|思维图|报价单|排行榜|公告|图解|一图看懂|一文看懂|文字记录|图文|长文|全览|解析|解读|速览|一览表|明细表|对照表|课件|大字报|数据表|目录页|宣传单|infographic|poster|slide|slides|ppt|screenshot|flowchart|mindmap|diagram|brochure|flyer|banner|thumbnail|cover\s*template)/i;
 
 export function textMetaPenalty(candidate) {
   if (!candidate || typeof candidate !== "object") return 0;
@@ -366,9 +366,10 @@ async function download(url, attempt = 0) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-async function downloadThumbQuick(url, timeoutMs = 4500) {
+async function downloadThumbQuick(url, timeoutMs = 6000) {
   const cleanUrl = String(url || "").trim();
   if (!/^https?:\/\//i.test(cleanUrl)) return null;
+  const maxBytes = 3000000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -379,9 +380,9 @@ async function downloadThumbQuick(url, timeoutMs = 4500) {
     const type = String(res.headers.get("content-type") || "");
     if (type && !/^image\//i.test(type)) return null;
     const len = Number(res.headers.get("content-length") || 0);
-    if (len > 1500000) return null;
+    if (len > maxBytes) return null;
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 512 || buf.length > 1500000) return null;
+    if (buf.length < 512 || buf.length > maxBytes) return null;
     return buf;
   } catch {
     return null;
@@ -428,6 +429,16 @@ export function scoreCandidateBuffers(entries) {
   }
 }
 
+function applyTextScore(cand, score) {
+  if (!cand || !score) return cand;
+  cand.textAreaRatio = Number(score.textAreaRatio) || 0;
+  cand.centerTextRatio = Number(score.centerTextRatio) || 0;
+  cand.textBoxCount = Number(score.textBoxCount) || 0;
+  cand.textPenalty = Number(score.textPenalty) || 0;
+  cand.isTextHeavy = Boolean(score.isTextHeavy);
+  return cand;
+}
+
 export function rankCandidatesWithTextScores(
   candidates,
   scoreMap,
@@ -436,33 +447,28 @@ export function rankCandidatesWithTextScores(
   const list = (Array.isArray(candidates) ? candidates : []).map((item, idx) => {
     const score = scoreMap instanceof Map ? scoreMap.get(String(idx)) : null;
     if (!score) return { ...item };
-    return {
-      ...item,
-      textAreaRatio: Number(score.textAreaRatio) || 0,
-      centerTextRatio: Number(score.centerTextRatio) || 0,
-      textBoxCount: Number(score.textBoxCount) || 0,
-      textPenalty: Number(score.textPenalty) || 0,
-      isTextHeavy: Boolean(score.isTextHeavy),
-    };
+    return applyTextScore({ ...item }, score);
   });
   const resScore = (item) =>
     Math.max(item.width || 0, item.height || 0) >= 800 && Math.min(item.width || 0, item.height || 0) >= 450 ? 1 : 0;
+  const textTier = (item) => {
+    if (item.isTextHeavy === false) return 3;
+    if (item.isTextHeavy === true) return -2;
+    return textMetaPenalty(item) > 0 ? 0 : 1;
+  };
 
   return list.sort((a, b) => {
     if (avoidText) {
-      const mA = textMetaPenalty(a);
-      const mB = textMetaPenalty(b);
-      const tA = a.isTextHeavy === true ? -2 : mA > 0 && a.isTextHeavy !== false ? 1 : 2;
-      const tB = b.isTextHeavy === true ? -2 : mB > 0 && b.isTextHeavy !== false ? 1 : 2;
-      if (tB !== tA) return tB - tA;
+      const tDiff = textTier(b) - textTier(a);
+      if (tDiff !== 0) return tDiff;
     }
     const oDiff =
       orientationScore(b.width, b.height, desiredOrientation) -
       orientationScore(a.width, a.height, desiredOrientation);
     if (oDiff !== 0) return oDiff;
     if (avoidText) {
-      const pA = typeof a.textPenalty === "number" ? a.textPenalty : textMetaPenalty(a) * 0.08;
-      const pB = typeof b.textPenalty === "number" ? b.textPenalty : textMetaPenalty(b) * 0.08;
+      const pA = typeof a.textPenalty === "number" ? a.textPenalty : 0.08 + textMetaPenalty(a) * 0.08;
+      const pB = typeof b.textPenalty === "number" ? b.textPenalty : 0.08 + textMetaPenalty(b) * 0.08;
       if (Math.abs(pA - pB) >= 0.015) return pA - pB;
     }
     if (wantsPeople) {
@@ -474,13 +480,16 @@ export function rankCandidatesWithTextScores(
   });
 }
 
-async function scoreTopCandidates(candidates, limit = 8) {
+async function scoreTopCandidates(candidates, limit = 12) {
   const subset = (Array.isArray(candidates) ? candidates : []).slice(0, limit);
   if (!subset.length) return { engine: "none", map: new Map() };
   const buffers = await Promise.all(
     subset.map(async (cand, idx) => {
-      const url = cand.remoteThumb || cand.thumb || cand.downloadUrl;
-      const buf = await downloadThumbQuick(url);
+      const primaryUrl = cand.remoteThumb || cand.thumb || cand.downloadUrl;
+      let buf = await downloadThumbQuick(primaryUrl);
+      if (!buf && cand.downloadUrl && cand.downloadUrl !== primaryUrl && /^https?:\/\//i.test(cand.downloadUrl)) {
+        buf = await downloadThumbQuick(cand.downloadUrl);
+      }
       return buf ? { id: String(idx), buffer: buf } : null;
     }),
   );
@@ -534,16 +543,23 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
     try {
       let hit = null;
       let directBuffer = null;
+      let textHeavyFallback = null;
+      const recordTextHeavyFallback = (cand, buf) => {
+        const penalty = typeof cand?.textPenalty === "number" ? cand.textPenalty : 1;
+        if (!textHeavyFallback || penalty < textHeavyFallback.penalty) {
+          textHeavyFallback = { hit: cand, buffer: buf, penalty };
+        }
+      };
 
       if (namedPerson) {
         hit = wikiHit;
         log(`[03] 指名人物采用本人照片：${wikiHit.title}`);
       } else if (chineseQuery) {
-        // 优先使用百度中文搜图，按目标方向（横/竖）与分辨率排序挑出首个可用大图
+        // 优先使用百度中文搜图，按目标方向（横/竖）与文字占比排序挑出首个可用干净大图
         for (const lookup of searchVariants(q).slice(0, 3)) {
           let baiduHits = [];
           try {
-            baiduHits = await searchBaiduImages(lookup, 14, { orientation: desiredOrientation });
+            baiduHits = await searchBaiduImages(lookup, 18, { orientation: desiredOrientation });
           } catch {
             baiduHits = [];
           }
@@ -568,38 +584,58 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
             });
           let ranked = preRanked;
           if (avoidText && preRanked.length) {
-            const topSlice = preRanked.slice(0, 8);
-            const { map } = await scoreTopCandidates(topSlice, 8);
+            const topSlice = preRanked.slice(0, 12);
+            const { map } = await scoreTopCandidates(topSlice, 12);
             const scoredTop = rankCandidatesWithTextScores(topSlice, map, {
               desiredOrientation,
               avoidText: true,
               wantsPeople,
             });
-            ranked = [...scoredTop, ...preRanked.slice(8)];
+            ranked = [...scoredTop, ...preRanked.slice(12)];
           }
+          let checked = 0;
+          const MAX_CHECKS_PER_LOOKUP = 10;
           for (const cand of ranked) {
             const urlKey = String(cand.downloadUrl || cand.remoteThumb || "");
             if (!urlKey || usedUrls.has(urlKey)) continue;
+            if (avoidText && cand.isTextHeavy === true && textHeavyFallback && textHeavyFallback.penalty <= (cand.textPenalty ?? 1)) {
+              continue;
+            }
+            let buf = null;
             for (const src of [cand.downloadUrl, cand.remoteThumb].filter((u) => /^https?:\/\//i.test(String(u || "")))) {
               try {
-                const buf = await download(src);
-                if (buf && buf.length >= 8192) {
-                  directBuffer = buf;
-                  hit = cand;
-                  usedUrls.add(urlKey);
+                const got = await download(src);
+                if (got && got.length >= 8192) {
+                  buf = got;
                   break;
                 }
               } catch {}
             }
-            if (hit && directBuffer) break;
+            if (!buf) continue;
+            if (avoidText && cand.isTextHeavy === true) {
+              recordTextHeavyFallback(cand, buf);
+              continue;
+            }
+            checked += 1;
+            if (avoidText && typeof cand.isTextHeavy !== "boolean") {
+              const { map } = scoreCandidateBuffers([{ id: "0", buffer: buf }]);
+              applyTextScore(cand, map.get("0"));
+            }
+            if (avoidText && cand.isTextHeavy === true) {
+              recordTextHeavyFallback(cand, buf);
+              if (checked >= MAX_CHECKS_PER_LOOKUP) break;
+              continue;
+            }
+            directBuffer = buf;
+            hit = cand;
+            usedUrls.add(urlKey);
+            break;
           }
           if (hit && directBuffer) {
             const textNote =
-              avoidText && hit.isTextHeavy
-                ? `（无纯图可用，文字占比 ${Math.round((hit.textAreaRatio || 0) * 100)}%）`
-                : avoidText && typeof hit.textAreaRatio === "number"
-                  ? `（文字占比 ${Math.round(hit.textAreaRatio * 100)}%）`
-                  : "";
+              avoidText && typeof hit.textAreaRatio === "number"
+                ? `（文字占比 ${Math.round(hit.textAreaRatio * 100)}%）`
+                : "";
             log(`[03] 中文搜图命中（百度）：${hit.title}${textNote}`);
             break;
           }
@@ -676,13 +712,31 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
         if (!hit && fallback) hit = fallback;
         if (hit && wantsPeople && !hit.china) log(`[03] 未找到中国人物素材，暂用通用图：${hit.title}`);
       }
+      if (!hit && textHeavyFallback) {
+        hit = textHeavyFallback.hit;
+        directBuffer = textHeavyFallback.buffer;
+        const fbUrl = String(hit.downloadUrl || hit.remoteThumb || "");
+        if (fbUrl) usedUrls.add(fbUrl);
+        log(`[03] 无纯图可用，回退文字最少候选：${hit.title}（文字占比 ${Math.round((hit.textAreaRatio || 0) * 100)}%）`);
+      }
       if (!hit) {
         failed.push(key);
         log(`[03] 补图失败 ${key}：没有匹配的可用图片`);
         continue;
       }
+      let buffer = directBuffer || (await download(hit.downloadUrl || thumbUrl(hit.title)));
+      if (avoidText && !namedPerson && !directBuffer && Buffer.isBuffer(buffer)) {
+        const { map } = scoreCandidateBuffers([{ id: "0", buffer }]);
+        applyTextScore(hit, map.get("0"));
+        if (hit.isTextHeavy === true && textHeavyFallback && textHeavyFallback.penalty < (hit.textPenalty ?? 1)) {
+          hit = textHeavyFallback.hit;
+          buffer = textHeavyFallback.buffer;
+          const fbUrl = String(hit.downloadUrl || hit.remoteThumb || "");
+          if (fbUrl) usedUrls.add(fbUrl);
+          log(`[03] 候选图文字过多，改用文字更少的兜底图：${hit.title}（文字占比 ${Math.round((hit.textAreaRatio || 0) * 100)}%）`);
+        }
+      }
       usedTitles.add(hit.title);
-      const buffer = directBuffer || (await download(hit.downloadUrl || thumbUrl(hit.title)));
       fs.writeFileSync(path.join(photoDir, `${key}.jpg`), buffer);
       manifest[key] = { author: hit.author, license: hit.license, source: hit.source, title: hit.title };
       fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), "utf8");

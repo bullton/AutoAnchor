@@ -586,6 +586,7 @@ const state = {
   })(),
   previewDraft: null,
   stillPreview: null,
+  photoCacheEpoch: 0,
   networkPicker: null,
   networkBusy: "",
   env: [],
@@ -2960,6 +2961,7 @@ function renderStoryboardStatus() {
   const detail = $("#storyboardDetail");
   const retry = $("#storyboardRetry");
   const refresh = $("#storyboardRefresh");
+  const resetBtn = $("#storyboardReset");
   const pregen = $("#scriptPregenBtn");
   if (pregen) {
     pregen.disabled = running || Boolean(state.runActive);
@@ -3018,6 +3020,9 @@ function renderStoryboardStatus() {
   if (refresh) {
     refresh.disabled = running || state.runActive;
     refresh.textContent = running ? "生成中…" : "更新分镜";
+  }
+  if (resetBtn) {
+    resetBtn.disabled = running || Boolean(state.runActive);
   }
   if (retry) retry.classList.toggle("hidden", !failed);
   if (progress) {
@@ -3145,6 +3150,7 @@ function applyPrepState(data) {
   const finishedAt = Number(data.finishedAt) || 0;
   if (data.state === "done" && finishedAt && finishedAt !== state.lastPrepDoneAt) {
     state.lastPrepDoneAt = finishedAt;
+    state.photoCacheEpoch = Date.now();
     if (wasRunning) {
       toast(data.motionError ? "分镜已更新，动效需要手动重排" : "分镜与动效已更新", data.motionError ? "" : "ok");
     }
@@ -3152,6 +3158,128 @@ function applyPrepState(data) {
   }
   if (wasRunning && data.state === "error") {
     toast(data.error || "分镜生成失败", "error");
+  }
+}
+
+function syncResetModalConfirm() {
+  const btn = $("#resetConfirm");
+  const regen = $("#resetRegenerate");
+  if (!btn) return;
+  btn.textContent = regen?.checked ? "确认清空并重跑" : "确认清空";
+}
+
+function closeResetModal() {
+  const modal = $("#resetModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.setAttribute("aria-hidden", "true");
+}
+
+async function openResetModal() {
+  if (!state.online) {
+    toast("服务未连接，无法清空产物", "error");
+    return;
+  }
+  if (state.runActive) {
+    toast("视频正在生成，等结束后再清空", "error");
+    return;
+  }
+  if (state.prep?.state === "running") {
+    toast("分镜正在生成，请稍候", "error");
+    return;
+  }
+  if (!state.plan) await refreshPlanState();
+  const modal = $("#resetModal");
+  if (!modal) return;
+  const hasExt = Boolean(state.plan?.exists && state.plan?.external && !state.plan?.stale);
+  const keepPlanEl = $("#resetKeepPlan");
+  const keepWrap = $("#resetKeepPlanWrap");
+  const planHint = $("#resetPlanHint");
+  if (keepPlanEl) {
+    keepPlanEl.checked = hasExt;
+    keepPlanEl.disabled = !hasExt;
+  }
+  if (keepWrap) keepWrap.classList.toggle("disabled", !hasExt);
+  if (planHint) {
+    planHint.textContent = hasExt
+      ? `当前已导入外部导演方案（${state.plan?.count || 0} 幕），保留后将按原方案重新生成分镜与配图。`
+      : state.plan?.exists && state.plan?.external && state.plan?.stale
+        ? "当前外部导演方案与现文案不一致（已过期），将随清空一起移除。"
+        : "当前未导入外部导演方案，清空后将由 AI / 规则重新分镜。";
+  }
+  if ($("#resetClearPhotos")) $("#resetClearPhotos").checked = true;
+  if ($("#resetClearRuns")) $("#resetClearRuns").checked = false;
+  if ($("#resetRegenerate")) $("#resetRegenerate").checked = true;
+  syncResetModalConfirm();
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+}
+
+async function confirmStoryboardReset() {
+  const btn = $("#resetConfirm");
+  const keepExternalPlan = Boolean($("#resetKeepPlan")?.checked && !$("#resetKeepPlan")?.disabled);
+  const clearPhotoCache = Boolean($("#resetClearPhotos")?.checked);
+  const clearMatchingRuns = Boolean($("#resetClearRuns")?.checked);
+  const regenerate = Boolean($("#resetRegenerate")?.checked);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "清空中…";
+  }
+  try {
+    const ok = await saveAll(true, false);
+    if (!ok) return;
+    const data = await api("/api/storyboard/reset", {
+      method: "POST",
+      body: JSON.stringify({
+        keepExternalPlan,
+        clearPhotoCache,
+        clearMatchingRuns,
+        regenerate,
+      }),
+    });
+    closeResetModal();
+    state.photoCacheEpoch = Date.now();
+    if (data.plan) state.plan = data.plan;
+    else if (!keepExternalPlan) state.plan = { exists: false };
+    renderPlanState();
+    if (data.motion) state.motion = data.motion;
+    if (data.regenerated && data.prep) {
+      applyPrepState(data.prep);
+      renderStoryboardStatus();
+    } else {
+      state.previewSceneId = null;
+      if (!keepExternalPlan && state.series) {
+        if (state.series.autoTitle !== false) state.series.title = "";
+        if (state.series.autoTagline !== false) state.series.tagline = "";
+        renderInputOverview();
+      }
+      state.prep = {
+        state: "idle",
+        stage: "",
+        logs: [],
+        error: "",
+        storyboard: data.storyboard || state.prep?.storyboard,
+      };
+      await refreshStoryboardMeta();
+      renderStoryboardStatus();
+    }
+    if (clearMatchingRuns) await loadHistory();
+    const parts = [];
+    if (data.removedPhotos) parts.push(`清缓存图 ${data.removedPhotos} 张`);
+    if (data.keptExternalPlan) parts.push("已保留外部导演方案");
+    if (data.removedRuns?.length) parts.push(`清历史 ${data.removedRuns.length} 条`);
+    const summary = parts.length ? `（${parts.join("，")}）` : "";
+    toast(
+      data.regenerated ? `已清空并开始重生成分镜${summary}` : `已清空本集产物，仅保留文案${summary}`,
+      "ok",
+    );
+  } catch (err) {
+    toast(err.message || "清空失败", "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      syncResetModalConfirm();
+    }
   }
 }
 
@@ -3313,7 +3441,9 @@ function previewNum(value, min, max, fallback) {
 
 function previewPhotoUrl(scene) {
   const name = basename(scene?.photo);
-  return name ? `/media/photos/${encodeURIComponent(name)}` : "";
+  if (!name) return "";
+  const base = `/media/photos/${encodeURIComponent(name)}`;
+  return state.photoCacheEpoch ? `${base}?v=${state.photoCacheEpoch}` : base;
 }
 
 function previewAvatarUrl(src) {
@@ -4368,9 +4498,9 @@ function renderMaterials() {
         : "";
       const items = scenes
         .map((scene) => {
-          const photo = basename(scene.photo);
-          const thumb = photo
-            ? `<img src="/media/photos/${encodeURIComponent(photo)}" alt="" loading="lazy" />`
+          const thumbUrl = previewPhotoUrl(scene);
+          const thumb = thumbUrl
+            ? `<img src="${esc(thumbUrl)}" alt="" loading="lazy" />`
             : `<div class="mp-noimg">${esc(scene.layout || "无图")}</div>`;
           const badge = scene.layout === "closing" ? "收尾" : scene.photoSource === "material" ? "素材" : "网络";
           const roleTag = scene.role ? ` · ${ROLE_LABELS[scene.role] || scene.role}${scene.variant ? `/${scene.variant}` : ""}` : "";
@@ -5858,6 +5988,7 @@ function bind() {
   $("#pxDownload").addEventListener("click", downloadPromptText);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && promptUi.open) closePromptDrawer();
+    if (event.key === "Escape" && !$("#resetModal")?.classList.contains("hidden")) closeResetModal();
   });
 
   const setAvatarNumber = (key, value, scale = 100) => {
@@ -6109,6 +6240,13 @@ function bind() {
     if (!ok) return;
     await requestStoryboardPrep({ force: true, reason: "手动更新" });
   });
+
+  $("#storyboardReset")?.addEventListener("click", openResetModal);
+  $("#resetClose")?.addEventListener("click", closeResetModal);
+  $("#resetCancel")?.addEventListener("click", closeResetModal);
+  $("#resetBackdrop")?.addEventListener("click", closeResetModal);
+  $("#resetRegenerate")?.addEventListener("change", syncResetModalConfirm);
+  $("#resetConfirm")?.addEventListener("click", confirmStoryboardReset);
 
   $("#planExport").addEventListener("click", copyPlanPrompt);
   $("#planDownload").addEventListener("click", downloadPlanPrompt);

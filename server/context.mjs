@@ -23,6 +23,8 @@ export const HOST = process.env.OD_UI_HOST || "127.0.0.1";
 export const PORT = Number(process.env.OD_UI_PORT || 4310);
 
 export const RUNS_DIR = path.join(PIPELINE_ROOT, "output", "runs");
+export const OUTPUT_DIR = path.join(PIPELINE_ROOT, "output");
+export const RESET_MARKER_FILE = path.join(OUTPUT_DIR, ".reset-marker");
 export const TTS_CONFIG = path.join(PIPELINE_ROOT, "pipeline", "tts", "config.json");
 export const UI_CONFIG = path.join(PIPELINE_ROOT, "pipeline", "ui.json");
 export const AI_CONFIG = process.env.OD_AI_CONFIG || path.join(PIPELINE_ROOT, "pipeline", "ai.json");
@@ -111,6 +113,7 @@ export const state = {
   activeJob: null,
   currentJob: null,
   storyboardPrep: null,
+  resetAt: 0,
   vsStatus: { ok: false, text: "未启动", checkedAt: 0 },
   gpuCache: undefined,
 };
@@ -403,7 +406,11 @@ export function hydrateGlobalFromLatestRun() {
   try {
     current = fs.statSync(PROPS_FILE).mtimeMs;
   } catch {}
-  if (best.mtime <= current) return false;
+  let resetAt = Number(state.resetAt) || 0;
+  try {
+    resetAt = Math.max(resetAt, fs.statSync(RESET_MARKER_FILE).mtimeMs);
+  } catch {}
+  if (best.mtime <= Math.max(current, resetAt)) return false;
   return syncRunToGlobal({ dir: best.dir }, ["props.json", "slides.json"]);
 }
 

@@ -147,3 +147,28 @@ test("textMetaPenalty and rankCandidatesWithTextScores put clean photos first an
   });
   assert.equal(fallbackRanked[0].title, "大字报B");
 });
+
+test("textMetaPenalty catches Chinese infographic keywords and rankCandidatesWithTextScores puts verified clean before unscored", () => {
+  assert.equal(textMetaPenalty({ title: "下周二众议院闭门听证会全程文字记录" }), 2);
+  assert.equal(textMetaPenalty({ title: "英伟达最新AI芯片解析" }), 2);
+  assert.equal(textMetaPenalty({ title: "一文看懂芯片全览" }), 2);
+
+  const candidates = [
+    { title: "美国国会大厦实拍", width: 1080, height: 1920 }, // index 0: unscored neutral
+    { title: "闭门听证会文字记录", width: 1080, height: 1920 }, // index 1: unscored suspicious
+    { title: "英伟达最新AI芯片全览", width: 1080, height: 1920 }, // index 2: verified heavy
+    { title: "华盛顿国会山现场照片", width: 1080, height: 1920 }, // index 3: verified clean
+  ];
+  const scoreMap = new Map([
+    ["2", { textAreaRatio: 0.14, centerTextRatio: 0.12, textBoxCount: 8, textPenalty: 0.302, isTextHeavy: true }],
+    ["3", { textAreaRatio: 0.01, centerTextRatio: 0.0, textBoxCount: 1, textPenalty: 0.03, isTextHeavy: false }],
+  ]);
+  const ranked = rankCandidatesWithTextScores(candidates, scoreMap, {
+    desiredOrientation: "portrait",
+    avoidText: true,
+  });
+  assert.deepEqual(
+    ranked.map((item) => item.title),
+    ["华盛顿国会山现场照片", "美国国会大厦实拍", "闭门听证会文字记录", "英伟达最新AI芯片全览"],
+  );
+});

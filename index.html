@@ -326,6 +326,7 @@
           <div class="ss-actions">
             <label class="check ss-auto"><input type="checkbox" id="autoPrep" checked />保存后自动预生成</label>
             <button id="storyboardRefresh" class="btn small" type="button">更新分镜</button>
+            <button id="storyboardReset" class="btn small danger" type="button" title="清空本次生成的产物（保留文案，可选保留外部导演方案与重搜配图）">清空重来</button>
             <button id="storyboardRetry" class="btn small danger hidden" type="button">重试</button>
           </div>
         </div>
@@ -935,6 +936,54 @@
         </div>
       </footer>
     </aside>
+  </div>
+
+  <div class="reset-modal hidden" id="resetModal" aria-hidden="true">
+    <div class="reset-backdrop" id="resetBackdrop"></div>
+    <div class="reset-dialog" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
+      <header class="reset-head">
+        <div>
+          <div class="eyebrow">RESET EPISODE</div>
+          <h2 id="resetModalTitle">清空本次生成产物</h2>
+          <p class="muted small">始终保留当前文案、全局配置、音色、头像与自定义素材库。</p>
+        </div>
+        <button class="px-close" id="resetClose" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="reset-body">
+        <label class="reset-opt" id="resetKeepPlanWrap">
+          <input type="checkbox" id="resetKeepPlan" />
+          <div>
+            <b>保留已导入的外部导演方案（output/plan.json）</b>
+            <span id="resetPlanHint">当前有外部导演方案，保留后将按原方案重新分镜、重新配图。</span>
+          </div>
+        </label>
+        <label class="reset-opt">
+          <input type="checkbox" id="resetClearPhotos" checked />
+          <div>
+            <b>清除本集网络配图缓存并重新搜图</b>
+            <span>删除本集已下载的网络配图文件（不动自定义素材库与其它文案缓存），按当前朝向与避字设置重新抓图。</span>
+          </div>
+        </label>
+        <label class="reset-opt">
+          <input type="checkbox" id="resetClearRuns" />
+          <div>
+            <b>同时清除同文案的历史运行缓存（配音 / 数字人 / 成片）</b>
+            <span>勾选后将一并删除 output/runs/ 中相同文案的历史记录，下次运行全流程时不再复用旧配音或旧数字人。</span>
+          </div>
+        </label>
+        <label class="reset-opt">
+          <input type="checkbox" id="resetRegenerate" checked />
+          <div>
+            <b>清空后立即重新生成分镜与预览</b>
+            <span>自动执行分镜生成、网络补图与动效编排；若取消勾选则仅回到空白状态。</span>
+          </div>
+        </label>
+      </div>
+      <footer class="reset-foot">
+        <button class="btn small ghost" id="resetCancel" type="button">取消</button>
+        <button class="btn small danger" id="resetConfirm" type="button">确认清空并重跑</button>
+      </footer>
+    </div>
   </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
