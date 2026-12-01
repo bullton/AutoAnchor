@@ -1,6 +1,7 @@
 import http from "node:http";
 import { setupState } from "../pipeline/private.mjs";
 import { sendJson } from "./context.mjs";
+import { handleEpisodeRoutes } from "./routes/episodes.mjs";
 import { handleMediaRoutes } from "./routes/media.mjs";
 import { handlePlanRoutes } from "./routes/plan.mjs";
 import { handleRunRoutes } from "./routes/run.mjs";
@@ -9,6 +10,7 @@ import { handleStaticRoutes } from "./routes/static.mjs";
 
 const ROUTE_HANDLERS = [
   handleSetupAdminRoutes,
+  handleEpisodeRoutes,
   handleMediaRoutes,
   handlePlanRoutes,
   handleRunRoutes,
@@ -21,7 +23,7 @@ export function createAppServer() {
     const pathname = decodeURIComponent(url.pathname);
 
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range");
     if (req.method === "OPTIONS") {
       res.writeHead(204);

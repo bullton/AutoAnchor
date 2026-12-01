@@ -63,3 +63,8 @@ pipeline/ai.json
 
 # Local agent workspace (skills / memory / per-machine notes)
 .workbuddy/
+
+# Multi-episode workspaces & queue runtime state
+episodes/
+deliverables/
+output/queue.json

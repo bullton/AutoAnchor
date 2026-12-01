@@ -102,14 +102,50 @@ try {
     method: "POST",
     body: JSON.stringify(spec),
   });
-  emit({ event: "accepted", id: run.id, outputDir: run.outputDir });
+  emit({
+    event: "accepted",
+    id: run.id || "",
+    queueItemId: run.queueItemId || "",
+    position: run.position || 0,
+    queued: Boolean(run.queued),
+    outputDir: run.outputDir || "",
+  });
 
   const startedAt = Date.now();
   let last = "";
   let job = null;
+  let activeRunId = run.id || "";
   while (Date.now() - startedAt < timeoutMs) {
+    if (!activeRunId && run.queueItemId) {
+      const qData = await request("/api/queue");
+      const qItem = (qData.items || []).find((it) => it.id === run.queueItemId);
+      if (qItem) {
+        if (qItem.runId) activeRunId = qItem.runId;
+        else if (qItem.status === "error") {
+          emit({ event: "error", queueItemId: qItem.id, error: qItem.error || "队列执行失败" });
+          process.exitCode = 2;
+          break;
+        } else if (qItem.status === "canceled") {
+          emit({ event: "canceled", queueItemId: qItem.id });
+          process.exitCode = 130;
+          break;
+        } else {
+          const qFp = `queued|${qItem.position}`;
+          if (qFp !== last) {
+            last = qFp;
+            emit({ event: "status", queueItemId: qItem.id, status: "queued", stage: 0, note: `排队中（第 ${qItem.position} 位）`, progress: 0 });
+          }
+          await sleep(pollMs);
+          continue;
+        }
+      }
+    }
     const data = await request("/api/run");
-    job = data.job;
+    job = data.job && (!activeRunId || data.job.id === activeRunId) ? data.job : null;
+    if (!job && activeRunId) {
+      const detail = await request(`/api/runs/${encodeURIComponent(activeRunId)}`).catch(() => null);
+      if (detail?.job) job = detail.job;
+    }
     if (!job) {
       await sleep(pollMs);
       continue;
@@ -134,8 +170,8 @@ try {
     await sleep(pollMs);
   }
 
-  if (!job) throw new Error("没有拿到任务状态");
-  if (job.status === "done") {
+  if (!job && !process.exitCode) throw new Error("没有拿到任务状态");
+  if (job && job.status === "done") {
     const detail = await request(`/api/runs/${encodeURIComponent(job.id)}`);
     const record = detail.job || job;
     emit({
@@ -147,7 +183,7 @@ try {
       size: record.size || null,
       provider: record.provider || "",
     });
-  } else if (Date.now() - startedAt >= timeoutMs) {
+  } else if (job && Date.now() - startedAt >= timeoutMs) {
     emit({ event: "timeout", id: job.id, timeoutMin: timeoutMs / 60000 });
     process.exitCode = 3;
   }

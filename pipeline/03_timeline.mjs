@@ -21,8 +21,14 @@ const timeline = JSON.parse(fs.readFileSync(files.timeline, "utf8"));
 const normalizeText = (text) => String(text || "").replace(/^\uFEFF/, "").replace(/\s+/g, "");
 const hashText = (text) => crypto.createHash("sha1").update(normalizeText(text)).digest("hex").slice(0, 16);
 
+const episodeScript = paths.episodeDir ? path.join(paths.episodeDir, "script.txt") : "";
 const jobScript = process.env.OD_OUTPUT_DIR ? path.join(paths.output, "script.txt") : "";
-const scriptFile = jobScript && fs.existsSync(jobScript) ? jobScript : files.script;
+const scriptFile =
+  episodeScript && fs.existsSync(episodeScript)
+    ? episodeScript
+    : jobScript && fs.existsSync(jobScript)
+      ? jobScript
+      : files.script;
 const currentHash = fs.existsSync(scriptFile) ? hashText(fs.readFileSync(scriptFile, "utf8")) : "";
 const slidesHash = String(slidesPayload?.meta?.scriptHash || "");
 const slidesCorpusHash = hashText(
@@ -54,7 +60,8 @@ const timed = slidesPayload.slides.map((slide) => {
   return { ...slide, audioStart: item.start, audioEnd: item.end, durationInFrames };
 });
 
-const uiFile = path.join(paths.root, "pipeline", "ui.json");
+const scopedUiFile = paths.episodeDir || process.env.OD_OUTPUT_DIR ? path.join(paths.output, "ui.json") : "";
+const uiFile = scopedUiFile && fs.existsSync(scopedUiFile) ? scopedUiFile : path.join(paths.root, "pipeline", "ui.json");
 const ui = fs.existsSync(uiFile) ? JSON.parse(fs.readFileSync(uiFile, "utf8")) : {};
 
 // ---------- 幕级时间轴（语音驱动） ----------
@@ -158,7 +165,7 @@ scenesPlan.forEach((scene, i) => {
   scene.kicker = `${String(i + 1).padStart(2, "0")} / ${String(scenesPlan.length).padStart(2, "0")}`;
 });
 
-const motionConfig = readMotion();
+const motionConfig = readMotion({ episodeDir: paths.episodeDir, scriptHash });
 
 // ---------- 可选 ASR 词级对齐（仅当 --asr / ui.asrAlign / OD_ASR_ALIGN=1 启用，或已有 output/asr.json 时） ----------
 const asrOutFile = path.join(paths.output, "asr.json");
@@ -225,7 +232,7 @@ const scenes = scenesPlan.map((scene, sceneIndex) => {
 
   return {
     ...scene,
-    motion: resolveMotionForScene(motionConfig, sceneIndex),
+    motion: resolveMotionForScene(motionConfig, sceneIndex, scene.id),
     photo,
     photoAspect: photoAspectOf(photo, { photoOut, ffprobeBin: paths.ffprobe, cache: photoAspectCache }),
     photoFocus: scene.layout === "hero" ? "center 42%" : "center 38%",

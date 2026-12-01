@@ -2,7 +2,7 @@
 
 口播工坊：本机运行的口播短视频制作系统（默认 1080×1920 @ 30fps，支持 `9:16` / `3:4` / `16:9` / `1:1` 多画幅），同时提供 **Web 控制台**（`server.mjs`）与 **Agent 命令行入口**（`agent/run.mjs`），共用同一条流水线与 `output/` 目录。
 
-> **新对话冷启动建议**：修改代码前先看 [docs/ARCHITECTURE.md](file:///d:/oral-video-studio/docs/ARCHITECTURE.md)（按任务速查文件与大文件行号锚点，避免通读 `server.mjs` / `app.js` 全文）；当前优化路线与实现进度见 [docs/OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)。
+> **新对话冷启动建议**：修改代码前先看 [docs/ARCHITECTURE.md](file:///d:/oral-video-studio/docs/ARCHITECTURE.md)（按任务速查文件与大文件行号锚点，避免通读 `server.mjs` / `app.js` 全文）；前序优化进度见 [docs/OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)；产品规划与 M1 实施规格见 [docs/PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md) 与 [docs/M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md)。
 
 ## 1. 架构总览
 
@@ -82,6 +82,7 @@ npm test
 3. **跨机路径可移植性**：禁止硬编码本机绝对路径或直接调用裸命令名；统一通过 `pipeline/config.mjs` 的 `paths`（`paths.python`、`paths.ffmpeg`、`paths.ffprobe` 等）和 `pipeline/private.mjs` 的 `privatePaths()` 解析，Python 子进程统一注入 `PYTHONUTF8=1` 和 `PYTHONIOENCODING=utf-8`。
 4. **哈希一致性**：`slides.json`、`plan.json`、`props.json`、`photo-overrides.json`、`scene-layouts.json` 均通过 `scriptHash`（去空白 SHA-1 前 16 位）防错配；修改文案或导入外部方案后必须保持 `scriptHash` 一致。
 5. **隐私与安全**：严禁提交 `config/private.json`、`.env`、Kaggle 凭据、用户音色/头像/成片与个人运行态 JSON；服务端返回配置必须经 `maskedPrivate()` 脱敏；网络图片代理必须保持 HTTPS + 主机白名单校验。
+6. **研发权限与工作区隔离边界**：本仓库代码修改权限仅限本研发环境；WorkBuddy 等外部制片 Agent 禁止在本项目根目录建立工作区或改动任何源码，必须从外部独立工作区按 `SKILL.md` 行为红线通过 `agent/cli.mjs` 只读调用。
 
 ## 4. 细分领域规则（`.agents/rules/`）
 

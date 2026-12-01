@@ -29,6 +29,7 @@
     <div class="env-pills" id="envPills"></div>
 
     <div class="top-actions">
+      <button class="mode-badge agent" id="runtimeModeBtn" type="button" title="切换运行模式（独立模式 / Agent 驱动模式）">Agent 驱动模式</button>
       <a class="btn ghost" href="/setup">环境设置</a>
       <a class="btn ghost" href="/admin">后台配置</a>
       <span class="save-state" id="saveState">已保存</span>
@@ -39,6 +40,25 @@
       <button class="btn danger hidden" id="cancelBtn" type="button">取消任务</button>
     </div>
   </header>
+
+  <div class="workspace-bar" id="workspaceBar">
+    <div class="ws-group">
+      <label class="ws-label" for="channelSelect">频道模板</label>
+      <select id="channelSelect" aria-label="选择频道模板"></select>
+      <button class="btn tiny ghost" id="channelManageBtn" type="button">编辑频道</button>
+      <button class="btn tiny ghost" id="episodeApplyChannelBtn" type="button" title="把当前频道模板套用到界面参数">套用模板</button>
+    </div>
+    <div class="ws-group">
+      <label class="ws-label" for="episodeSelect">当前剧集</label>
+      <select id="episodeSelect" aria-label="选择剧集工作区">
+        <option value="">全局工作区（兼容）</option>
+      </select>
+      <button class="btn tiny ghost" id="episodeCreateBtn" type="button">存为新剧集</button>
+    </div>
+    <div class="ws-group ws-right">
+      <button class="queue-pill" id="queueStatusPill" type="button" data-tab="run">队列：空闲</button>
+    </div>
+  </div>
 
   <div class="shell">
     <aside class="rail">
@@ -669,39 +689,45 @@
               <div class="material-chapters" id="materialChapters"></div>
             </div>
 
-            <div class="card">
+            <div class="card" id="aiConfigCard">
               <div class="card-head"><span>AI 分镜</span><span class="mini-tag" id="aiState">未启用</span></div>
-              <label class="switch-row">
-                <input type="checkbox" id="aiEnabled" />
-                <span class="switch"></span>
-                <span>
-                  <b>启用 AI 分镜</b>
-                  <small>按文案自动切幕、挑版式、给配图检索词；调用失败自动回退规则版</small>
-                </span>
-              </label>
-              <div class="ai-grid">
-                <div class="field wide">
-                  <label for="aiBaseUrl">接口地址</label>
-                  <input type="text" id="aiBaseUrl" class="mono" placeholder="https://api.openai.com/v1" />
-                </div>
-                <div class="field">
-                  <label for="aiModel">模型</label>
-                  <input type="text" id="aiModel" placeholder="gpt-4o-mini" />
-                </div>
-                <div class="field">
-                  <label for="aiKeyEnv">Key 环境变量名（可选）</label>
-                  <input type="text" id="aiKeyEnv" class="mono" placeholder="OPENAI_API_KEY" />
-                </div>
-                <div class="field wide">
-                  <label for="aiApiKey">API Key</label>
-                  <input type="password" id="aiApiKey" class="mono" placeholder="直接粘贴密钥，或留空改用环境变量" autocomplete="off" />
-                </div>
-                <div class="range-field wide">
-                  <div class="range-head"><label for="aiTemperature">温度</label><b id="aiTemperatureValue">0.40</b></div>
-                  <input type="range" id="aiTemperature" min="0" max="1" step="0.05" value="0.4" />
-                </div>
+              <div id="aiAgentPanel" class="agent-panel hidden">
+                <p class="muted small">当前处于 <b>Agent 驱动模式</b>（WorkBuddy 负责推理生成 6 大契约，无需项目内 AI Key；无外部契约时自动走本地规则兜底）。</p>
+                <div class="contract-chips" id="agentContractsChips"></div>
               </div>
-              <p class="muted small ai-note">兼容 OpenAI 协议的服务都能用：DeepSeek、通义、Ollama 等只需改接口地址与模型名。Key 取环境变量，未设置时回退规则版。</p>
+              <div id="aiStandaloneBody">
+                <label class="switch-row">
+                  <input type="checkbox" id="aiEnabled" />
+                  <span class="switch"></span>
+                  <span>
+                    <b>启用 AI 分镜</b>
+                    <small>按文案自动切幕、挑版式、给配图检索词；调用失败自动回退规则版</small>
+                  </span>
+                </label>
+                <div class="ai-grid">
+                  <div class="field wide">
+                    <label for="aiBaseUrl">接口地址</label>
+                    <input type="text" id="aiBaseUrl" class="mono" placeholder="https://api.openai.com/v1" />
+                  </div>
+                  <div class="field">
+                    <label for="aiModel">模型</label>
+                    <input type="text" id="aiModel" placeholder="gpt-4o-mini" />
+                  </div>
+                  <div class="field">
+                    <label for="aiKeyEnv">Key 环境变量名（可选）</label>
+                    <input type="text" id="aiKeyEnv" class="mono" placeholder="OPENAI_API_KEY" />
+                  </div>
+                  <div class="field wide">
+                    <label for="aiApiKey">API Key</label>
+                    <input type="password" id="aiApiKey" class="mono" placeholder="直接粘贴密钥，或留空改用环境变量" autocomplete="off" />
+                  </div>
+                  <div class="range-field wide">
+                    <div class="range-head"><label for="aiTemperature">温度</label><b id="aiTemperatureValue">0.40</b></div>
+                    <input type="range" id="aiTemperature" min="0" max="1" step="0.05" value="0.4" />
+                  </div>
+                </div>
+                <p class="muted small ai-note">兼容 OpenAI 协议的服务都能用：DeepSeek、通义、Ollama 等只需改接口地址与模型名。Key 取环境变量，未设置时回退规则版。</p>
+              </div>
             </div>
 
             <div class="card prompt-rules-card" id="promptRulesCard">
@@ -802,6 +828,21 @@
           </div>
         </div>
 
+        <div class="card queue-card" id="queueCard">
+          <div class="card-head">
+            <span>批量任务队列（FIFO 持久化）</span>
+            <div class="queue-head-actions">
+              <span class="mini-tag" id="queueSummaryTag">空闲</span>
+              <button class="btn tiny ghost" id="enqueueCurrentBtn" type="button">当前文案入队</button>
+              <button class="btn tiny ghost" id="batchEnqueueBtn" type="button">批量入队</button>
+              <button class="btn tiny ghost" id="queueRefreshBtn" type="button">刷新</button>
+            </div>
+          </div>
+          <div class="queue-list" id="queueList">
+            <span class="muted small">队列暂无任务。可点击「当前文案入队」或「批量入队」连续排产多期视频。</span>
+          </div>
+        </div>
+
         <div class="run-card card">
           <div class="run-head">
             <div>
@@ -861,6 +902,22 @@
             <video id="resultVideo" class="result-video hidden" controls playsinline></video>
             <div class="result-meta" id="resultMeta"></div>
             <div class="qa-card hidden" id="qaCard"></div>
+            <div class="review-card hidden" id="reviewCard">
+              <div class="card-head">
+                <span>人工审片与打回</span>
+                <span class="mini-tag" id="reviewStatusTag">待审片</span>
+              </div>
+              <div class="review-controls">
+                <select id="reviewSceneSelect" aria-label="问题幕"></select>
+                <input id="reviewCommentInput" type="text" placeholder="填写打回修改原因（例如：第2幕标题换行太长）" />
+              </div>
+              <div class="review-actions">
+                <button class="btn tiny primary" id="reviewApproveBtn" type="button">通过就绪</button>
+                <button class="btn tiny danger" id="reviewRejectBtn" type="button">打回修改</button>
+              </div>
+              <div class="review-list" id="reviewList"></div>
+            </div>
+            <div class="publish-preview hidden" id="publishPreview"></div>
             <div class="result-actions">
               <button class="btn small ghost" id="openFolder" type="button">打开文件夹</button>
               <a class="btn small primary hidden" id="downloadVideo" href="#" download>下载成片</a>
@@ -879,6 +936,13 @@
           <div class="head-actions">
             <button class="btn ghost" id="refreshHistory" type="button">刷新</button>
           </div>
+        </div>
+        <div class="card episode-archive-card">
+          <div class="card-head">
+            <span>剧集工作区（独立隔离）</span>
+            <span class="mini-tag" id="episodeArchiveCount">0 集</span>
+          </div>
+          <div class="episode-archive-list" id="episodeArchiveList"></div>
         </div>
         <div class="history-list" id="historyList"></div>
       </section>
@@ -982,6 +1046,96 @@
       <footer class="reset-foot">
         <button class="btn small ghost" id="resetCancel" type="button">取消</button>
         <button class="btn small danger" id="resetConfirm" type="button">确认清空并重跑</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="reset-modal hidden" id="channelModal" aria-hidden="true">
+    <div class="reset-backdrop" id="channelBackdrop"></div>
+    <div class="reset-dialog channel-modal" role="dialog" aria-modal="true" aria-labelledby="channelModalTitle">
+      <header class="reset-head">
+        <div>
+          <div class="eyebrow">CHANNEL KIT</div>
+          <h2 id="channelModalTitle">频道模板编辑</h2>
+          <p class="muted small">可提交 Git 共享的标准生产规范（禁止包含密钥或本机绝对路径）。</p>
+        </div>
+        <button class="px-close" id="channelClose" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="reset-body channel-form-grid">
+        <label class="field"><span>频道 ID</span><input id="chId" type="text" placeholder="例如 tech-daily" /></label>
+        <label class="field"><span>频道名称</span><input id="chName" type="text" placeholder="例如 科技日报" /></label>
+        <label class="field"><span>视觉风格</span>
+          <select id="chStyle">
+            <option value="amber">amber（黑金）</option>
+            <option value="tech">tech（科技）</option>
+            <option value="paper">paper（纸墨）</option>
+            <option value="mono">mono（极简黑白）</option>
+            <option value="swiss">swiss（瑞士排版）</option>
+            <option value="poster">poster（杂志海报）</option>
+            <option value="terminal">terminal（终端）</option>
+            <option value="glass">glass（毛玻璃）</option>
+          </select>
+        </label>
+        <label class="field"><span>画幅比例</span>
+          <select id="chAspect">
+            <option value="9:16">9:16 竖屏</option>
+            <option value="3:4">3:4 竖屏</option>
+            <option value="16:9">16:9 横屏</option>
+            <option value="4:3">4:3 横屏</option>
+            <option value="1:1">1:1 方形</option>
+          </select>
+        </label>
+        <label class="field"><span>动效强度</span>
+          <select id="chMotion">
+            <option value="light">light（轻盈）</option>
+            <option value="standard">standard（标准）</option>
+            <option value="strong">strong（强烈）</option>
+          </select>
+        </label>
+        <label class="field"><span>配音引擎</span>
+          <select id="chProvider">
+            <option value="voicestudio">voicestudio</option>
+            <option value="cosyvoice">cosyvoice</option>
+            <option value="local3">local3</option>
+            <option value="indextts">indextts</option>
+            <option value="kaggle">kaggle</option>
+            <option value="edge">edge</option>
+          </select>
+        </label>
+        <label class="field"><span>参考音色文件名</span><input id="chVoice" type="text" placeholder="例如 my-voice.wav（相对 assets/voice-ref）" /></label>
+        <label class="field"><span>数字人默认模式</span>
+          <select id="chDhEnabled">
+            <option value="false">关闭</option>
+            <option value="true">开启</option>
+          </select>
+        </label>
+        <label class="field wide"><span>分镜 Prompt 规范</span><textarea id="chPromptStoryboard" rows="2" placeholder="可选，附加到该频道分镜约束"></textarea></label>
+      </div>
+      <footer class="reset-foot">
+        <button class="btn small danger" id="channelDeleteBtn" type="button">删除频道</button>
+        <button class="btn small ghost" id="channelCancelBtn" type="button">取消</button>
+        <button class="btn small primary" id="channelSaveBtn" type="button">保存频道模板</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="reset-modal hidden" id="batchModal" aria-hidden="true">
+    <div class="reset-backdrop" id="batchBackdrop"></div>
+    <div class="reset-dialog channel-modal" role="dialog" aria-modal="true" aria-labelledby="batchModalTitle">
+      <header class="reset-head">
+        <div>
+          <div class="eyebrow">BATCH ENQUEUE</div>
+          <h2 id="batchModalTitle">多集文案批量入队</h2>
+          <p class="muted small">每篇文案之间用单独一行 <code>---</code> 分隔，将自动创建独立剧集工作区并依次排队出片。</p>
+        </div>
+        <button class="px-close" id="batchClose" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="reset-body">
+        <textarea id="batchScriptsInput" rows="10" placeholder="第一篇文案第一句。&#10;第一篇文案第二句。&#10;---&#10;第二篇文案第一句。&#10;第二篇文案第二句。"></textarea>
+      </div>
+      <footer class="reset-foot">
+        <button class="btn small ghost" id="batchCancelBtn" type="button">取消</button>
+        <button class="btn small primary" id="batchSubmitBtn" type="button">创建并全部入队</button>
       </footer>
     </div>
   </div>

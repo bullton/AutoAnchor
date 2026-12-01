@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PRIVATE_FILE, privateAi } from "./private.mjs";
+import { PRIVATE_FILE, privateAi, resolveRuntimeMode } from "./private.mjs";
 import { readVideoSpec } from "./config.mjs";
 import { applyPromptRules } from "./prompts.mjs";
 import {
@@ -280,6 +280,9 @@ async function requestPlan(cfg, key, sentences, opts, attempt, prevFeedback = nu
 }
 
 export async function planScenes(sentences, opts = {}) {
+  if (resolveRuntimeMode() === "agent" && opts.allowBuiltinAi !== true) {
+    return { ok: false, reason: "disabled", agentMode: true };
+  }
   const cfg = loadAiConfig();
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
   const key = resolveApiKey(cfg);

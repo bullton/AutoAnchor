@@ -1,7 +1,7 @@
 # 口播工坊（Oral Video Studio）架构导览与冷启动手册
 
 > 本文档面向**新开的开发对话或新接手协作者**，目标是让你在不通读上千行大文件的情况下，**30 秒内精确定位要修改的文件、函数锚点与数据契约**。  
-> 优化路线图与进度见 [OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)；全局硬性规范见 [AGENTS.md](file:///d:/oral-video-studio/AGENTS.md)。
+> 优化路线图与进度见 [OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)；产品规划总路线见 [PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md)；M1 实施规格书见 [M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md)；全局硬性规范见 [AGENTS.md](file:///d:/oral-video-studio/AGENTS.md)。
 
 ---
 

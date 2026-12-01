@@ -116,6 +116,8 @@ export const state = {
   resetAt: 0,
   vsStatus: { ok: false, text: "未启动", checkedAt: 0 },
   gpuCache: undefined,
+  instanceToken: "",
+  onGracefulShutdown: null,
 };
 
 export const clampNum = (value, min, max, fallback) => {

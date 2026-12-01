@@ -9,6 +9,8 @@ const IGNORE_DIRS = new Set([
   "node_modules",
   "remotion",
   "output",
+  "episodes",
+  "deliverables",
   "logs",
   "assets",
   ".git",

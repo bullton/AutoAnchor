@@ -7,9 +7,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 export const ROOT = path.resolve(here, "..");
 
+const episodeDir = process.env.OD_EPISODE_DIR
+  ? path.resolve(ROOT, process.env.OD_EPISODE_DIR)
+  : "";
+
 const outputRoot = process.env.OD_OUTPUT_DIR
   ? path.resolve(ROOT, process.env.OD_OUTPUT_DIR)
-  : path.join(ROOT, "output");
+  : episodeDir
+    ? path.join(episodeDir, "artifacts")
+    : path.join(ROOT, "output");
 
 const local = privatePaths();
 
@@ -17,6 +23,7 @@ export const paths = {
   root: ROOT,
   input: path.join(ROOT, "input"),
   output: outputRoot,
+  episodeDir,
   remotion: path.join(ROOT, "remotion"),
   python: local.python,
   voiceRef: local.voiceRef,
@@ -68,7 +75,8 @@ export function resolvePhotoOrientation(photoOrientation = "match", aspectRatio 
 }
 
 export function readVideoSpec() {
-  const uiFile = path.join(ROOT, "pipeline", "ui.json");
+  const scopedUi = paths.episodeDir || process.env.OD_OUTPUT_DIR ? path.join(paths.output, "ui.json") : "";
+  const uiFile = scopedUi && fs.existsSync(scopedUi) ? scopedUi : path.join(ROOT, "pipeline", "ui.json");
   let ui = {};
   if (fs.existsSync(uiFile)) {
     try {
@@ -167,7 +175,8 @@ export function normalizeLayout(raw = {}) {
 }
 
 export function readLayout() {
-  const file = path.join(ROOT, "pipeline", "layout.json");
+  const scopedFile = paths.episodeDir || process.env.OD_OUTPUT_DIR ? path.join(paths.output, "layout.json") : "";
+  const file = scopedFile && fs.existsSync(scopedFile) ? scopedFile : path.join(ROOT, "pipeline", "layout.json");
   let raw = {};
   if (fs.existsSync(file)) {
     raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
@@ -189,8 +198,10 @@ export function avatarRect(layout, canvasW = video.width, canvasH = video.height
   };
 }
 
+const episodeScript = paths.episodeDir ? path.join(paths.episodeDir, "script.txt") : "";
+
 export const files = {
-  script: path.join(paths.input, "script.txt"),
+  script: episodeScript && fs.existsSync(episodeScript) ? episodeScript : path.join(paths.input, "script.txt"),
   slides: path.join(paths.output, "slides.json"),
   slidesTimed: path.join(paths.output, "props.json"),
   ttsDir: path.join(paths.output, "tts"),

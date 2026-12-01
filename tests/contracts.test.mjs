@@ -1,10 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FOCALS, PLAN_VERSION, ROLES, TRANSITIONS, VARIANT_LAYOUT } from "../pipeline/plan.mjs";
 import { ASPECT_RATIOS, PHOTO_ORIENTATIONS, avatarRect, normalizeLayout, shapeRatio } from "../pipeline/config.mjs";
+import {
+  CONTRACT_SPECS,
+  motionContractToConfig,
+  readAllEpisodeContracts,
+  validateContract,
+  writeEpisodeContract,
+} from "../pipeline/contracts.mjs";
+import { autoMotion, readMotion, resolveMotionForScene } from "../pipeline/motion.mjs";
+import { planScenes } from "../pipeline/ai.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -176,4 +186,176 @@ test("pipeline/03_timeline.mjs and pipeline/05_compose.mjs keep video config bin
   const runPy = read("pipeline/digital_human/run.py");
   assert.match(runPy, /max_dl\s*=\s*4/);
   assert.match(runPy, /dl_wait\s*=/);
+});
+
+test("pipeline/contracts.mjs validates and persists all 6 cognitive contracts with scriptHash checks", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-contracts-"));
+  const hash = "1122334455667788";
+  try {
+    // CP1: script.review.v1
+    const cp1 = writeEpisodeContract(
+      tmp,
+      "scriptReview",
+      {
+        hookScore: 8.5,
+        risks: [{ lineIndex: 1, type: "polyphone", word: "重复", suggestion: "注意读音" }],
+        polyphones: [{ word: "银行", reading: "yin2 hang2" }],
+        cleanedLines: ["第一句", "第二句", "第三句", "第四句"],
+      },
+      { scriptHash: hash, sentenceCount: 4 },
+    );
+    assert.equal(cp1.data.version, CONTRACT_SPECS.scriptReview.version);
+    assert.equal(cp1.data.hookScore, 8.5);
+
+    // Rejects mismatched scriptHash
+    const badHash = validateContract("scriptReview", { scriptHash: "deadbeef00000000" }, { scriptHash: hash });
+    assert.equal(badHash.ok, false);
+
+    // CP2: storyboard.plan.v1 with forward-compat bgmMood & scene avatar
+    const cp2 = writeEpisodeContract(
+      tmp,
+      "plan",
+      {
+        seriesTitle: "测试标题",
+        seriesTagline: "测试副标题",
+        bgmMood: "upbeat-tech",
+        scenes: [
+          { sentences: [1], role: "hook", variant: "hero-backdrop", title: "开场钩子", avatar: { preset: "hero-full", zLayer: "front" } },
+          { sentences: [2], role: "data", variant: "stat-hero", title: "核心数据", number: "99", unit: "%" },
+          { sentences: [3], role: "claim", variant: "statement", title: "关键结论" },
+          { sentences: [4], role: "closing", variant: "closing-cta", title: "结尾行动" },
+        ],
+      },
+      { scriptHash: hash, sentenceCount: 4 },
+    );
+    assert.equal(cp2.data.version, PLAN_VERSION);
+    assert.equal(cp2.data.bgmMood, "upbeat-tech");
+    assert.equal(cp2.data.scenes[0].avatar.preset, "hero-full");
+
+    // CP3: motion.plan.v1
+    const cp3 = writeEpisodeContract(
+      tmp,
+      "motion",
+      {
+        theme: "科技节奏",
+        summary: "开场快推，数据稳停",
+        recipes: {
+          r1: { name: "开场冲击", enter: "wipe", exit: "fade", photo: "pan", title: "mask", body: "stagger", accent: "sweep", intensity: 1.2, pace: "fast" },
+          r2: { name: "稳重解读", enter: "rise", exit: "fade", photo: "kenburns", title: "rise", body: "cascade", accent: "bar", intensity: 0.9, pace: "calm" },
+        },
+        assignments: { sc01: "r1", sc02: "r2", sc03: "r2", sc04: "r2" },
+      },
+      { scriptHash: hash, sceneIds: ["sc01", "sc02", "sc03", "sc04"] },
+    );
+    assert.equal(cp3.data.version, CONTRACT_SPECS.motion.version);
+    const motionCfg = motionContractToConfig(cp3.data, ["sc01", "sc02", "sc03", "sc04"]);
+    assert.equal(motionCfg.assignments.sc01, "r1");
+
+    // CP4: media.review.v1 (rejects path traversal in localPath)
+    const cp4 = writeEpisodeContract(
+      tmp,
+      "mediaReview",
+      {
+        overrides: [
+          { sceneId: "sc01", action: "replace", newQuery: "航展 歼35", reason: "更贴题" },
+          { sceneId: "sc02", action: "replace", localPath: "../secret.jpg" },
+        ],
+      },
+      { scriptHash: hash },
+    );
+    assert.equal(cp4.data.overrides[0].newQuery, "航展 歼35");
+    assert.equal(cp4.data.overrides[1].localPath, undefined);
+
+    // CP5: publish.pack.v1
+    const cp5 = writeEpisodeContract(
+      tmp,
+      "publish",
+      {
+        platforms: {
+          xiaohongshu: { title: "小红书标题", body: "正文内容", tags: ["AI", "效率"] },
+          wechat_channels: { title: "视频号标题", shortDesc: "简述", tags: ["科技"] },
+          douyin: { title: "抖音标题", hashtags: ["干货"], pinnedComment: "置顶评论" },
+        },
+      },
+      { scriptHash: hash },
+    );
+    assert.equal(cp5.data.platforms.douyin.pinnedComment, "置顶评论");
+
+    // CP6: qa.action.v1
+    const cp6 = writeEpisodeContract(
+      tmp,
+      "qaAction",
+      {
+        runId: "run-123",
+        diagnosis: "第2幕缺图",
+        actions: [{ sceneId: "sc02", stage: "media", patch: { newQuery: "数据中心" } }],
+      },
+      { runId: "run-123" },
+    );
+    assert.equal(cp6.data.actions[0].stage, "media");
+
+    const all = readAllEpisodeContracts(tmp);
+    assert.equal(Object.keys(all).length, 6);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("external motion.plan.v1 injection and OD_RUNTIME_MODE=agent skip built-in LLM fetch", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-motion-inj-"));
+  const hash = "aabbccdd11223344";
+  const prevMode = process.env.OD_RUNTIME_MODE;
+  const origFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = async () => {
+    fetchCalled = true;
+    throw new Error("fetch must not be called in external contract or agent mode");
+  };
+  try {
+    writeEpisodeContract(
+      tmp,
+      "motion",
+      {
+        theme: "外部动效",
+        summary: "直接注入跳过内置LLM",
+        recipes: {
+          ext1: { name: "外部冲击", enter: "zoom", exit: "wipe", photo: "parallax", title: "pop", body: "stagger", accent: "pulse", intensity: 1.3, pace: "fast" },
+        },
+        assignments: { sc01: "ext1", sc02: "ext1" },
+      },
+      { scriptHash: hash, sceneIds: ["sc01", "sc02"] },
+    );
+
+    const cfg = readMotion({ episodeDir: tmp, scriptHash: hash });
+    assert.equal(resolveMotionForScene(cfg, 0, "sc01")?.enter, "zoom");
+
+    const autoRes = await autoMotion({
+      scenes: [{ id: "sc01", title: "第一幕" }, { id: "sc02", title: "第二幕" }],
+      episodeDir: tmp,
+      scriptHash: hash,
+    });
+    assert.equal(autoRes.ok, true);
+    assert.equal(autoRes.external, true);
+    assert.equal(autoRes.model, "external-contract");
+    assert.equal(fetchCalled, false);
+
+    // Agent mode skips built-in AI even without external contract
+    process.env.OD_RUNTIME_MODE = "agent";
+    const localAuto = await autoMotion({
+      scenes: [{ id: "sc01", title: "第一幕" }, { id: "sc02", title: "第二幕" }],
+    });
+    assert.equal(localAuto.ok, true);
+    assert.equal(localAuto.reason, "agent-mode-local");
+    assert.equal(fetchCalled, false);
+
+    const planRes = await planScenes(["第一句。", "第二句。", "第三句。", "第四句。"]);
+    assert.equal(planRes.ok, false);
+    assert.equal(planRes.agentMode, true);
+    assert.equal(fetchCalled, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevMode === undefined) delete process.env.OD_RUNTIME_MODE;
+    else process.env.OD_RUNTIME_MODE = prevMode;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

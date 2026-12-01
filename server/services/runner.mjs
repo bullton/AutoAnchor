@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { privateAi, setupState } from "../../pipeline/private.mjs";
+import { privateAi, runtimeState, setupState } from "../../pipeline/private.mjs";
+import { getChannel, listChannels } from "../../pipeline/channels.mjs";
+import { getEpisode, listEpisodes, syncEpisodeDeliverables, updateEpisode } from "../../pipeline/episodes.mjs";
 import { normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
 import { getStylePack, listStylePacks } from "../../pipeline/style-packs.mjs";
 import {
@@ -13,6 +15,7 @@ import {
   AVATAR_VIDEO_EXTS,
   DH_VARIANTS,
   DH_VIDEO_EXTS,
+  LAYOUT_CONFIG,
   MASTHEAD_MODES,
   MOTION_IDS,
   PHOTO_ORIENTATION_IDS,
@@ -29,6 +32,7 @@ import {
   UI_CONFIG,
   broadcast,
   broadcastState,
+  deepMerge,
   fileOk,
   hashScript,
   hydrateGlobalFromLatestRun,
@@ -63,8 +67,12 @@ import {
 } from "./config-env.mjs";
 import { listMaterials } from "./media.mjs";
 import { motionState, prepState, storyboardStatus } from "./plan-motion.mjs";
+import { defaultQueue } from "./queue.mjs";
 
-export function buildStages(digitalHuman = false) {
+export function buildStages(digitalHuman = false, { stopAt = "" } = {}) {
+  if (stopAt === "preview") {
+    return [{ ...STAGE_DEFS.storyboard, weight: 100 }];
+  }
   const weights = digitalHuman
     ? { storyboard: 5, voice: 33, digitalHuman: 20, timeline: 5, render: 25, compose: 8, qa: 4 }
     : { storyboard: 5, voice: 43, timeline: 5, render: 33, compose: 10, qa: 4 };
@@ -226,6 +234,7 @@ export function runStage(job, stageId, args) {
     const env = {
       ...process.env,
       OD_OUTPUT_DIR: job.outputRel,
+      ...(job.episodeDir ? { OD_EPISODE_DIR: job.episodeDir } : {}),
       PYTHONUTF8: "1",
       PYTHONIOENCODING: "utf-8",
     };
@@ -474,6 +483,57 @@ export function prepareJobReuse(
   { resume = true, forceStoryboard = false, forceAll = false, reuseVoice = true, reuseDigitalHuman = true } = {},
 ) {
   if (!resume || forceAll) return;
+  const isEpisode = Boolean(job.episodeDir);
+  if (isEpisode) {
+    const epSlides = path.join(job.dir, "slides.json");
+    const epProps = path.join(job.dir, "props.json");
+    const epHash = job.scriptHash || "";
+    const slidesObj = readJson(epSlides, null);
+    if (
+      !forceStoryboard &&
+      !job.planFile &&
+      fileOk(epSlides, 2) &&
+      fileOk(epProps, 2) &&
+      propsSlidesConsistent(job.dir) &&
+      (!epHash || slidesObj?.meta?.scriptHash === epHash)
+    ) {
+      markStageReused(job, 1, "复用剧集分镜");
+    }
+    if (!reuseVoice || job.stopAt === "preview") return;
+    const pair = findMatchedVoiceAndDigitalHuman(
+      epHash,
+      job.config,
+      job.ui,
+      fileOk(epSlides, 2) ? epSlides : "",
+      job.digitalHuman,
+      { relaxConfig: true },
+    );
+    if (pair.voice) {
+      const copiedVoice = copyArtifact(path.join(pair.voice.dir, "voice.wav"), path.join(job.dir, "voice.wav"));
+      const copiedTimeline = copyArtifact(path.join(pair.voice.dir, "timeline.json"), path.join(job.dir, "timeline.json"));
+      if (copiedVoice && copiedTimeline) {
+        markStageReused(job, 2, `复用配音（${pair.voice.id}）`);
+        job.reuseVoiceFrom = pair.voice.id;
+      }
+    }
+    if (job.digitalHuman?.enabled && reuseDigitalHuman && pair.digitalHuman && job.reuseVoiceFrom) {
+      const destAvatar = path.join(job.dir, "avatar.mp4");
+      const copiedAvatar = copyArtifact(pair.digitalHuman.avatarFile, destAvatar);
+      if (copiedAvatar) {
+        const nextManifest = {
+          ...pair.digitalHuman.manifest,
+          video: destAvatar,
+          voice: path.join(job.dir, "voice.wav"),
+          reusedFrom: pair.digitalHuman.id,
+        };
+        writeJson(path.join(job.dir, "digital-human.json"), nextManifest);
+        markStageReused(job, 3, `复用数字人（${pair.digitalHuman.id}）`);
+        job.reuseDigitalHumanFrom = pair.digitalHuman.id;
+      }
+    }
+    return;
+  }
+
   const status = storyboardStatus();
   if (!forceStoryboard && !status.stale && fileOk(SLIDES_FILE, 2) && propsSlidesConsistent(path.dirname(PROPS_FILE))) {
     const copiedSlides = copyArtifact(SLIDES_FILE, path.join(job.dir, "slides.json"));
@@ -523,7 +583,13 @@ export function runAux(job, args, label) {
     addLog(job, 1, `… ${label}`);
     const child = spawn(process.execPath, args, {
       cwd: PIPELINE_ROOT,
-      env: { ...process.env, OD_OUTPUT_DIR: job.outputRel, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+      env: {
+        ...process.env,
+        OD_OUTPUT_DIR: job.outputRel,
+        ...(job.episodeDir ? { OD_EPISODE_DIR: job.episodeDir } : {}),
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8",
+      },
       windowsHide: true,
     });
     let tail = "";
@@ -578,7 +644,9 @@ export function finishJob(job, status, error = "") {
       job.finalVideo = final;
       job.size = fs.statSync(final).size;
     }
-    syncRunToGlobal(job, ["props.json", "slides.json", "qa-report.json", "qa-contact-sheet.jpg"]);
+    if (!job.episodeDir) {
+      syncRunToGlobal(job, ["props.json", "slides.json", "qa-report.json", "qa-contact-sheet.jpg"]);
+    }
     const qaReport = readJson(path.join(job.dir, "qa-report.json"), null);
     if (qaReport && typeof qaReport === "object") {
       job.qa = {
@@ -598,6 +666,32 @@ export function finishJob(job, status, error = "") {
     job.vsStarted = false;
     if (stopped) addLog(job, 6, "任务结束，已关闭后台 VoiceStudio 服务");
     else addLog(job, 6, "任务结束，VoiceStudio 服务已自行退出");
+  }
+  if (job.episodeId) {
+    try {
+      if (status === "done" && job.stopAt !== "preview") {
+        syncEpisodeDeliverables(job.episodeId, { channelId: job.channelId || "" });
+      }
+      const nextEpStatus =
+        status === "done"
+          ? job.stopAt === "preview"
+            ? "planned"
+            : "qa_review"
+          : status === "canceled"
+            ? "planned"
+            : "error";
+      const updatedEp = updateEpisode(
+        job.episodeId,
+        {
+          status: nextEpStatus,
+          activeRunId: null,
+          latestRunId: job.id,
+          error: status === "error" ? error || job.error || "" : "",
+        },
+        { channelId: job.channelId || "" },
+      );
+      broadcast("episode", updatedEp);
+    } catch {}
   }
   persist(job);
   broadcastState();
@@ -698,20 +792,31 @@ export async function executeJob(job) {
         } catch (err) {
           addLog(job, 1, `分镜画面预览失败：${err?.message || err}`, "warn");
         }
-        syncRunToGlobal(job, ["props.json", "slides.json", "plan.json"]);
-        syncAutoSeriesFromGeneratedMeta();
+        if (!job.episodeDir) {
+          syncRunToGlobal(job, ["props.json", "slides.json", "plan.json"]);
+          syncAutoSeriesFromGeneratedMeta();
+        }
       }
-      if (stage.id === 4) syncRunToGlobal(job, ["props.json", "slides.json"]);
+      if (stage.id === 4 && !job.episodeDir) syncRunToGlobal(job, ["props.json", "slides.json"]);
       if (stage.id === 1 || stage.id === 2) job.segmentTotal = readSlidesCount(job.dir) || job.segmentTotal;
       job.progress = overall(job);
       persist(job);
       broadcastState();
     }
-    if (job.cancelRequested) finishJob(job, "canceled");
-    else finishJob(job, "done");
+    if (job.cancelRequested) {
+      finishJob(job, "canceled");
+      return { status: "canceled", runId: job.id, error: "" };
+    }
+    finishJob(job, "done");
+    return { status: "done", runId: job.id, error: "" };
   } catch (err) {
-    if (job.cancelRequested) finishJob(job, "canceled");
-    else finishJob(job, "error", err?.message || String(err));
+    const errMsg = err?.message || String(err);
+    if (job.cancelRequested) {
+      finishJob(job, "canceled");
+      return { status: "canceled", runId: job.id, error: "" };
+    }
+    finishJob(job, "error", errMsg);
+    return { status: "error", runId: job.id, error: errMsg };
   }
 }
 
@@ -873,7 +978,205 @@ export function startJob({
   state.currentJob = job;
   state.activeJob = job;
   broadcastState();
-  executeJob(job);
+  job.donePromise = executeJob(job);
+  return job;
+}
+
+function buildEpisodeConfigs(channel, overrideConfig = {}) {
+  const baseConfigs = currentConfigs();
+  const ch = channel || getChannel("default");
+  const vp = ch.voiceProfile || {};
+  const tts = deepMerge(baseConfigs.tts, overrideConfig.tts || {});
+  tts.provider = PROVIDER_IDS.has(overrideConfig.provider)
+    ? overrideConfig.provider
+    : PROVIDER_IDS.has(vp.provider)
+      ? vp.provider
+      : tts.provider || "voicestudio";
+  tts.gapSeconds = Number.isFinite(Number(overrideConfig.gapSeconds))
+    ? Number(overrideConfig.gapSeconds)
+    : Number.isFinite(Number(vp.gapSeconds))
+      ? Number(vp.gapSeconds)
+      : tts.gapSeconds ?? 0.26;
+  if (vp.voice && tts.provider !== "edge") {
+    const absVoice = path.isAbsolute(vp.voice) ? vp.voice : path.join(PIPELINE_ROOT, vp.voice.includes("/") ? vp.voice : path.join("assets", "voice-ref", vp.voice));
+    if (fileOk(absVoice, 1024)) {
+      const targetCfg = tts[tts.provider] || (tts[tts.provider] = {});
+      if (tts.provider === "indextts" || tts.provider === "kaggle") targetCfg.promptWav = absVoice;
+      else targetCfg.refWav = absVoice;
+    }
+  }
+
+  const baseUi = baseConfigs.ui || {};
+  const chDh = ch.digitalHuman || {};
+  const uiOverride = overrideConfig.ui && typeof overrideConfig.ui === "object" ? overrideConfig.ui : {};
+  const layout = normalizeLayoutConfig(uiOverride.layout || baseUi.layout || {});
+  const digitalHuman = normalizeDigitalHuman(
+    uiOverride.digitalHuman || {
+      ...(baseUi.digitalHuman || {}),
+      enabled: chDh.enabled === true,
+      ...(chDh.reference ? { reference: chDh.reference } : {}),
+      ...(chDh.variant ? { variant: chDh.variant } : {}),
+    },
+    layout,
+  );
+  if (digitalHuman.enabled) {
+    layout.mode = "video";
+    if (!digitalHuman.reference && layout.avatar.src) digitalHuman.reference = layout.avatar.src;
+  }
+  const styleCandidate = uiOverride.styleId || ch.stylePack || ch.styleId || baseUi.styleId;
+  const ui = {
+    styleId: STYLE_IDS.has(styleCandidate) || getStylePack(styleCandidate) ? styleCandidate : "amber",
+    mastheadMode: MASTHEAD_MODES.has(uiOverride.mastheadMode || ch.mastheadMode) ? (uiOverride.mastheadMode || ch.mastheadMode) : "first",
+    motion: MOTION_IDS.has(uiOverride.motion || ch.motion) ? (uiOverride.motion || ch.motion) : "standard",
+    aspectRatio: ASPECT_RATIO_IDS.has(uiOverride.aspectRatio || ch.aspectRatio) ? (uiOverride.aspectRatio || ch.aspectRatio) : "9:16",
+    photoOrientation: PHOTO_ORIENTATION_IDS.has(uiOverride.photoOrientation || ch.photoOrientation) ? (uiOverride.photoOrientation || ch.photoOrientation) : "match",
+    avoidTextPhotos: uiOverride.avoidTextPhotos !== undefined ? Boolean(uiOverride.avoidTextPhotos) : ch.avoidTextPhotos !== false,
+    asrAlign: uiOverride.asrAlign !== undefined ? Boolean(uiOverride.asrAlign) : baseUi.asrAlign === true,
+    layout,
+    digitalHuman,
+    presetId: typeof baseUi.presetId === "string" ? baseUi.presetId : "",
+    gap: Number.isFinite(Number(uiOverride.gap)) ? Number(uiOverride.gap) : Number(vp.gapSeconds ?? baseUi.gap ?? 0.26),
+    leadIn: Number.isFinite(Number(uiOverride.leadIn)) ? Number(uiOverride.leadIn) : Number(vp.leadIn ?? baseUi.leadIn ?? 0.25),
+    tighten: uiOverride.tighten !== undefined ? Boolean(uiOverride.tighten) : vp.tighten !== false,
+  };
+  return { tts, ui, digitalHuman };
+}
+
+export function startEpisodeJob(
+  episodeId,
+  {
+    channelId = "",
+    stopAt = "",
+    resume = true,
+    forceStoryboard = false,
+    forceAll = false,
+    reuseVoice = true,
+    reuseDigitalHuman = true,
+    config: overrideConfig = {},
+    source = "episode",
+  } = {},
+) {
+  if (state.activeJob) throw new Error("已有任务在运行");
+  const detail = getEpisode(episodeId, { channelId });
+  if (!detail) throw new Error(`剧集不存在：${episodeId}`);
+  const { episode, paths: epPaths, script, series } = detail;
+  const text = String(script || "").trim();
+  if (!text) throw new Error("剧集文案为空");
+  const textHash = hashScript(text);
+
+  const channel = getChannel(episode.channelId) || getChannel("default");
+  const { tts, ui, digitalHuman } = buildEpisodeConfigs(channel, overrideConfig);
+  const previewOnly = stopAt === "preview";
+
+  if (!previewOnly) {
+    if (digitalHuman.enabled) {
+      const ref = path.isAbsolute(digitalHuman.reference)
+        ? digitalHuman.reference
+        : path.resolve(PIPELINE_ROOT, digitalHuman.reference || "");
+      if (!fileOk(ref, 1024)) throw new Error("数字人参考视频不存在");
+      if (!DH_VIDEO_EXTS.has(path.extname(ref).toLowerCase())) throw new Error("数字人参考必须是视频文件");
+    }
+    const providerCfg = tts[tts.provider] || {};
+    const builtinVoice =
+      tts.provider === "edge" || (tts.provider === "cosyvoice" && String(providerCfg.mode || "").toLowerCase() === "sft");
+    if (!builtinVoice) {
+      const voiceValue = tts.provider === "indextts" || tts.provider === "kaggle" ? providerCfg.promptWav : providerCfg.refWav;
+      const voiceFile = voiceValue
+        ? path.isAbsolute(voiceValue)
+          ? voiceValue
+          : path.resolve(PIPELINE_ROOT, voiceValue)
+        : "";
+      if (!voiceFile || !fileOk(voiceFile, 1024)) {
+        throw new Error("缺少样本声音：请先上传参考音色或改用内置音色（如 edge）");
+      }
+    }
+  }
+
+  const dir = epPaths.artifactsDir;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "script.txt"), `${text}\n`, "utf8");
+  writeJson(path.join(dir, "config.json"), { tts, ui });
+  writeJson(path.join(dir, "ui.json"), ui);
+  writeJson(path.join(dir, "layout.json"), { version: 2, ...ui.layout });
+
+  const contractPlanFile = path.join(epPaths.contractsDir, "plan.json");
+  const planFile = fs.existsSync(contractPlanFile) ? contractPlanFile : "";
+  const id = `${episode.id}-${stamp()}`;
+  const outputRel = path.relative(PIPELINE_ROOT, dir).replaceAll("\\", "/");
+  const seriesTitle = series?.autoTitle ? "" : normalizeMultilineTitle(series?.title || "", 40, 3);
+  const seriesTagline = series?.autoTagline ? "" : normalizeMultilineTitle(series?.tagline || "", 80, 3);
+
+  const job = {
+    id,
+    dir,
+    outputRel,
+    episodeDir: epPaths.root,
+    episodeId: episode.id,
+    channelId: episode.channelId,
+    stopAt: previewOnly ? "preview" : "",
+    scriptHash: textHash,
+    planFile,
+    status: "running",
+    running: true,
+    source: source === "agent" ? "agent" : "episode",
+    seriesTitle,
+    seriesTagline,
+    startedAt: Date.now(),
+    finishedAt: null,
+    progress: 0,
+    stage: 0,
+    note: previewOnly ? "预生成分镜与预览…" : "准备中",
+    provider: tts.provider,
+    styleId: ui.styleId,
+    duration: null,
+    size: null,
+    finalVideo: null,
+    error: "",
+    cancelRequested: false,
+    vsStarted: false,
+    segmentTotal: 0,
+    scriptPreview: text.replace(/\s+/g, " ").slice(0, 80),
+    config: tts,
+    ui,
+    reusedStages: [],
+    reuseVoiceFrom: null,
+    reuseDigitalHumanFrom: null,
+    stages: buildStages(digitalHuman.enabled, { stopAt: previewOnly ? "preview" : "" }).map((stage) => ({
+      id: stage.id,
+      name: stage.name,
+      weight: stage.weight,
+      status: "queued",
+      progress: 0,
+      startedAt: null,
+      finishedAt: null,
+    })),
+    digitalHuman,
+    logs: [],
+  };
+
+  prepareJobReuse(job, {
+    resume,
+    forceStoryboard: forceStoryboard || Boolean(planFile),
+    forceAll,
+    reuseVoice: reuseVoice !== false,
+    reuseDigitalHuman: reuseDigitalHuman !== false,
+  });
+  fs.writeFileSync(path.join(dir, "run.log"), "", "utf8");
+  persist(job);
+
+  try {
+    const runningEp = updateEpisode(
+      episode.id,
+      { status: "running", activeRunId: job.id, error: "" },
+      { channelId: episode.channelId },
+    );
+    broadcast("episode", runningEp);
+  } catch {}
+
+  state.currentJob = job;
+  state.activeJob = job;
+  broadcastState();
+  job.donePromise = executeJob(job);
   return job;
 }
 
@@ -1037,10 +1340,14 @@ export function bootstrap() {
   return {
     pipelineRoot: PIPELINE_ROOT,
     scriptFile: path.relative(PIPELINE_ROOT, SCRIPT_FILE).replaceAll("\\", "/"),
+    runtime: runtimeState(),
     setup: setupState(),
     workbuddy: workbuddyPublic(),
     env: envStatus(tts),
     config: { ...tts, ui, ai },
+    channels: listChannels(),
+    episodes: listEpisodes(),
+    queue: defaultQueue.snapshot(),
     script: loadScript(),
     series: syncAutoSeriesFromGeneratedMeta(),
     voices: listVoices(),
@@ -1058,3 +1365,28 @@ export function bootstrap() {
     latest,
   };
 }
+
+defaultQueue.setExecutor(
+  (item, { onJobCreated } = {}) => {
+    let job;
+    if (item.kind === "episode" && item.episodeId) {
+      job = startEpisodeJob(item.episodeId, {
+        channelId: item.channelId || "",
+        stopAt: item.stopAt || "",
+        ...(item.options || {}),
+      });
+    } else if (item.payload?.source === "agent") {
+      job = startAgentJob(item.payload.spec || {});
+    } else {
+      job = startJob(item.payload || {});
+    }
+    if (typeof onJobCreated === "function") onJobCreated(job);
+    return job.donePromise;
+  },
+  () => {
+    if (state.activeJob) {
+      state.activeJob.cancelRequested = true;
+      killTree(state.activeJob);
+    }
+  },
+);

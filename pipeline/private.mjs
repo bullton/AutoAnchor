@@ -21,10 +21,16 @@ function deepMerge(base, patch) {
   return out;
 }
 
+export const RUNTIME_MODES = ["standalone", "agent"];
+
 const EMPTY = {
   version: 1,
   setupCompleted: false,
   source: "manual",
+  runtime: {
+    mode: "agent",
+    defaultChannel: "default",
+  },
   paths: {
     python: "",
     ffmpeg: "ffmpeg",
@@ -72,8 +78,35 @@ export function readPrivate() {
     const raw = JSON.parse(fs.readFileSync(PRIVATE_FILE, "utf8").replace(/^\uFEFF/, ""));
     return deepMerge(EMPTY, raw);
   } catch {
-    return { ...EMPTY, paths: { ...EMPTY.paths }, ai: { ...EMPTY.ai } };
+    return {
+      ...EMPTY,
+      runtime: { ...EMPTY.runtime },
+      paths: { ...EMPTY.paths },
+      ai: { ...EMPTY.ai },
+    };
   }
+}
+
+export function resolveRuntimeMode(priv = readPrivate()) {
+  const envMode = String(process.env.OD_RUNTIME_MODE || "").trim().toLowerCase();
+  if (RUNTIME_MODES.includes(envMode)) return envMode;
+  const cfgMode = String(priv?.runtime?.mode || "").trim().toLowerCase();
+  if (RUNTIME_MODES.includes(cfgMode)) return cfgMode;
+  return "agent";
+}
+
+export function runtimeState(priv = readPrivate()) {
+  const envMode = String(process.env.OD_RUNTIME_MODE || "").trim().toLowerCase();
+  const envHit = RUNTIME_MODES.includes(envMode);
+  const cfgRaw = String(priv?.runtime?.mode || "").trim().toLowerCase();
+  const configuredMode = RUNTIME_MODES.includes(cfgRaw) ? cfgRaw : "agent";
+  return {
+    mode: envHit ? envMode : configuredMode,
+    configuredMode,
+    source: envHit ? "env" : "config",
+    lockedByEnv: envHit,
+    defaultChannel: String(priv?.runtime?.defaultChannel || "default").trim() || "default",
+  };
 }
 
 export function writePrivate(patch = {}) {
@@ -179,12 +212,13 @@ export function maskedPrivate() {
   const hasApiKey = Boolean(String(ai.apiKey || "").trim());
   if (ai.apiKey) ai.apiKey = "";
   ai.hasApiKey = hasApiKey;
-  return { ...priv, ai };
+  return { ...priv, runtime: runtimeState(priv), ai };
 }
 
 export function setupState() {
   const exists = fs.existsSync(PRIVATE_FILE);
   const priv = readPrivate();
+  const runtime = runtimeState(priv);
   const p = privatePaths(priv);
   const tts = mergeTtsConfig(readTtsBase(), priv);
   const provider = tts.provider || "voicestudio";
@@ -193,6 +227,10 @@ export function setupState() {
   const voiceFile = resolvePath(voiceValue);
   const builtinVoice = provider === "edge" || (provider === "cosyvoice" && String(providerCfg.mode || "").toLowerCase() === "sft");
   const voiceOk = builtinVoice || Boolean(voiceFile && fs.existsSync(voiceFile) && fs.statSync(voiceFile).size > 0);
+  const aiCheck =
+    runtime.mode === "agent"
+      ? { key: "ai", label: "AI 分镜", ok: true, text: "Agent 驱动模式（无需项目内 AI Key）" }
+      : { key: "ai", label: "AI 分镜", ok: Boolean(priv.ai?.enabled && (priv.ai?.apiKey || process.env[priv.ai?.keyEnv || ""])), text: priv.ai?.enabled ? `${priv.ai.model || "已配置"}` : "未启用（可跳过）" };
   const checks = [
     { key: "private", label: "私有化配置", ok: exists, text: exists ? PRIVATE_FILE : "尚未创建" },
     { key: "python", label: "Python", ok: Boolean(p.python && fs.existsSync(p.python)), text: p.python || "未填写" },
@@ -200,12 +238,13 @@ export function setupState() {
     { key: "voiceSample", label: "样本声音", ok: voiceOk, text: builtinVoice ? "使用引擎内置音色" : voiceOk ? path.basename(voiceFile) : "未上传（请使用自己的声音）" },
     { key: "remotion", label: "Remotion 依赖", ok: fs.existsSync(path.join(ROOT, "remotion", "node_modules", ".bin")), text: "remotion/node_modules" },
     { key: "assets", label: "素材目录", ok: fs.existsSync(path.join(ROOT, "assets")), text: "assets/" },
-    { key: "ai", label: "AI 分镜", ok: Boolean(priv.ai?.enabled && (priv.ai?.apiKey || process.env[priv.ai?.keyEnv || ""])), text: priv.ai?.enabled ? `${priv.ai.model || "已配置"}` : "未启用（可跳过）" },
+    aiCheck,
   ];
   return {
     completed: Boolean(exists && priv.setupCompleted !== false),
     exists,
     source: priv.source || "manual",
+    runtime,
     privateFile: PRIVATE_FILE,
     paths: p,
     tts,

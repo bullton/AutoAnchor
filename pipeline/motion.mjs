@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAiConfig, resolveApiKey } from "./ai.mjs";
+import { resolveRuntimeMode } from "./private.mjs";
 import { applyPromptRules } from "./prompts.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -93,7 +94,43 @@ export function normalizeMotionConfig(raw = {}) {
   return { version: 1, recipes, assignments, locks, auto, source };
 }
 
-export function readMotion() {
+export function readMotionContract(episodeDir = "", scriptHash = "") {
+  const dir = String(episodeDir || process.env.OD_EPISODE_DIR || "").trim();
+  if (!dir) return null;
+  const file = path.join(dir, "contracts", "motion.json");
+  if (!fs.existsSync(file)) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    if (!raw || typeof raw !== "object") return null;
+    const rawHash = String(raw.scriptHash || raw.source?.scriptHash || "").trim();
+    if (scriptHash && rawHash && rawHash !== scriptHash) return null;
+    const cfg = normalizeMotionConfig({
+      version: 1,
+      recipes: raw.recipes || {},
+      assignments: raw.assignments || {},
+      auto: {
+        theme: raw.theme || "Agent 动效编排",
+        summary: raw.summary || "",
+        model: "external-contract",
+        fallback: false,
+        at: Date.parse(raw.updatedAt || "") || Date.now(),
+      },
+      source: {
+        scriptHash: rawHash || scriptHash || "",
+        sceneIds: Array.isArray(raw.source?.sceneIds) ? raw.source.sceneIds : Object.keys(raw.assignments || {}),
+        at: Date.parse(raw.updatedAt || "") || Date.now(),
+      },
+    });
+    if (!Object.keys(cfg.recipes).length) return null;
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+export function readMotion(options = {}) {
+  const contractCfg = readMotionContract(options?.episodeDir, options?.scriptHash);
+  if (contractCfg) return contractCfg;
   try {
     const raw = JSON.parse(fs.readFileSync(MOTION_FILE, "utf8").replace(/^\uFEFF/, ""));
     return normalizeMotionConfig(raw);
@@ -118,8 +155,9 @@ export function writeMotion(config) {
   return next;
 }
 
-export function resolveMotionForScene(config, index) {
-  const id = config.assignments[String(index)] ?? config.assignments.default ?? "";
+export function resolveMotionForScene(config, index, sceneId = "") {
+  const assignments = config?.assignments || {};
+  const id = (sceneId && assignments[String(sceneId)]) ?? assignments[String(index)] ?? assignments.default ?? "";
   if (!id || id === "none") return null;
   return config.recipes[id] || null;
 }
@@ -477,10 +515,62 @@ export function buildAutoUserPrompt(list = [], hint = "") {
   return `全片共 ${list.length} 幕。${hint ? `用户补充：${hint}\n` : "用户没有额外要求，请完全按文案判断。\n"}${digest}`;
 }
 
-export async function autoMotion({ scenes = [], hint = "" } = {}) {
+export async function autoMotion({
+  scenes = [],
+  hint = "",
+  episodeDir = "",
+  scriptHash = "",
+  externalMotion = null,
+  allowBuiltinAi = false,
+} = {}) {
   const list = Array.isArray(scenes) ? scenes.slice(0, 12) : [];
   if (!list.length) return { ok: false, reason: "no-scenes" };
+
+  if (externalMotion && typeof externalMotion === "object") {
+    const extHash = String(externalMotion.scriptHash || "").trim();
+    if (!scriptHash || !extHash || extHash === scriptHash) {
+      const cfg = normalizeMotionConfig({
+        version: 1,
+        recipes: externalMotion.recipes || {},
+        assignments: externalMotion.assignments || {},
+      });
+      const recipes = list.map((scene, index) => resolveMotionForScene(cfg, index, scene?.id) || normalizeRecipe({}));
+      if (Object.keys(cfg.recipes).length) {
+        return {
+          ok: true,
+          theme: String(externalMotion.theme || "Agent 动效编排").slice(0, 24),
+          summary: String(externalMotion.summary || "").slice(0, 160),
+          recipes,
+          assignments: cfg.assignments,
+          recipeMap: cfg.recipes,
+          model: "external-contract",
+          fallback: false,
+          external: true,
+        };
+      }
+    }
+  }
+
+  const contractCfg = readMotionContract(episodeDir, scriptHash);
+  if (contractCfg) {
+    const recipes = list.map((scene, index) => resolveMotionForScene(contractCfg, index, scene?.id) || normalizeRecipe({}));
+    return {
+      ok: true,
+      theme: contractCfg.auto?.theme || "Agent 动效编排",
+      summary: contractCfg.auto?.summary || "",
+      recipes,
+      assignments: contractCfg.assignments,
+      recipeMap: contractCfg.recipes,
+      model: "external-contract",
+      fallback: false,
+      external: true,
+    };
+  }
+
   const local = fallbackAutoMotion(list, hint);
+  if (resolveRuntimeMode() === "agent" && !allowBuiltinAi) {
+    return { ...local, reason: "agent-mode-local" };
+  }
   const cfg = loadAiConfig();
   const key = cfg.enabled ? resolveApiKey(cfg) : "";
   if (!cfg.enabled || !key) return local;

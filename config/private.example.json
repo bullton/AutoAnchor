@@ -2,6 +2,10 @@
   "version": 1,
   "setupCompleted": false,
   "source": "manual",
+  "runtime": {
+    "mode": "agent",
+    "defaultChannel": "default"
+  },
   "paths": {
     "python": "",
     "ffmpeg": "ffmpeg",

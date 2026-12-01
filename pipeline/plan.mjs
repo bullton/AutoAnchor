@@ -258,6 +258,30 @@ export function normalizeScene(item, sentenceCount = Infinity, warnings = null, 
   const pace = paceValid ? String(item.pace) : "steady";
   const emphasis = normalizeEmphasis(item.emphasis);
 
+  let avatar = null;
+  if (item.avatar && typeof item.avatar === "object" && !Array.isArray(item.avatar)) {
+    const av = item.avatar;
+    const preset = clean(av.preset, 24);
+    const shape = clean(av.shape, 16);
+    const zLayer = clean(av.zLayer, 16);
+    const num = (v, min, max) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.round(Math.min(max, Math.max(min, n)) * 1000) / 1000 : undefined;
+    };
+    const x = num(av.x, 0, 1);
+    const y = num(av.y, 0, 1);
+    const width = num(av.width, 0.1, 1);
+    avatar = {
+      ...(preset ? { preset } : {}),
+      ...(x !== undefined ? { x } : {}),
+      ...(y !== undefined ? { y } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(shape ? { shape } : {}),
+      ...(zLayer ? { zLayer } : {}),
+    };
+    if (!Object.keys(avatar).length) avatar = null;
+  }
+
   return {
     sentences,
     role,
@@ -276,6 +300,7 @@ export function normalizeScene(item, sentenceCount = Infinity, warnings = null, 
     photoQuery,
     wikiTitle,
     mood: cut(item.mood, 16) || (role === "hook" || role === "closing" ? "dramatic" : "steady"),
+    ...(avatar ? { avatar } : {}),
   };
 }
 
@@ -284,10 +309,11 @@ export function normalizePlanDetailed(raw, sentenceCount, options = {}) {
   const warnings = [];
   const seriesTitle = cleanMultilineTitle(raw?.seriesTitle ?? raw?.meta?.seriesTitle, 40, 3);
   const seriesTagline = cleanMultilineTitle(raw?.seriesTagline ?? raw?.meta?.seriesTagline, 80, 3);
+  const bgmMood = clean(raw?.bgmMood ?? raw?.meta?.bgmMood, 40);
   const scenes = Array.isArray(raw?.scenes) ? raw.scenes : Array.isArray(raw) ? raw : null;
   if (!scenes) {
     errors.push("方案缺少 scenes 数组");
-    return { ok: false, scenes: null, seriesTitle, seriesTagline, errors, warnings };
+    return { ok: false, scenes: null, seriesTitle, seriesTagline, bgmMood, errors, warnings };
   }
   const min = Number(options.min) || 4;
   const max = Number(options.max) || 9;
@@ -361,7 +387,7 @@ export function normalizePlanDetailed(raw, sentenceCount, options = {}) {
     warnings.push(`全片仅使用 ${uniqueRoles.size} 种角色，建议至少 3 种以保持节奏层次`);
   }
 
-  return { ok: true, scenes: normalized, seriesTitle, seriesTagline, errors, warnings };
+  return { ok: true, scenes: normalized, seriesTitle, seriesTagline, ...(bgmMood ? { bgmMood } : {}), errors, warnings };
 }
 
 export function normalizePlan(raw, sentenceCount, options = {}) {
@@ -399,6 +425,7 @@ export function planToScenes(items, sentences, slides = []) {
       photoQuery: item.photoQuery || "",
       wikiTitle: item.wikiTitle || "",
       mood: item.mood,
+      ...(item.avatar ? { avatar: item.avatar } : {}),
     };
   });
 }

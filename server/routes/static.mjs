@@ -1,4 +1,5 @@
 import path from "node:path";
+import { episodePaths } from "../../pipeline/episodes.mjs";
 import {
   AVATAR_DIR,
   HERE,
@@ -56,6 +57,29 @@ export async function handleStaticRoutes(req, res, { pathname, url }) {
       return true;
     }
     const download = mediaMatch[2] === "final.mp4" && url.searchParams.get("download") === "1";
+    serveFile(req, res, file, download);
+    return true;
+  }
+
+  const epMediaMatch = pathname.match(/^\/media\/episode\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/([^/]+)$/);
+  if (epMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    if (!RUN_MEDIA_FILES.has(epMediaMatch[3])) {
+      sendJson(res, 404, { error: "文件不可用" });
+      return true;
+    }
+    let paths;
+    try {
+      paths = episodePaths(epMediaMatch[1], epMediaMatch[2]);
+    } catch {
+      sendJson(res, 400, { error: "无效的剧集路径" });
+      return true;
+    }
+    const file = safeFile(paths.artifactsDir, epMediaMatch[3]) || safeFile(paths.deliverablesDir, epMediaMatch[3]);
+    if (!file) {
+      sendJson(res, 404, { error: "文件不存在" });
+      return true;
+    }
+    const download = epMediaMatch[3] === "final.mp4" && url.searchParams.get("download") === "1";
     serveFile(req, res, file, download);
     return true;
   }

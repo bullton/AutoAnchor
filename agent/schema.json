@@ -5,6 +5,9 @@
   "properties": {
     "script": { "type": "string", "description": "完整文案，一行一句" },
     "scriptFile": { "type": "string", "description": "项目内文案文件，和 script 二选一" },
+    "channelId": { "type": "string", "description": "可选，目标频道模板 ID（channels/<id>.json）" },
+    "episodeId": { "type": "string", "description": "可选，指定剧集工作区 ID（episodes/<channel>/<id>/）" },
+    "stopAt": { "type": "string", "enum": ["", "preview"], "description": "可选，传入 preview 时仅生成分镜与预览稿，不执行配音与渲染" },
     "seriesTitle": { "type": "string", "maxLength": 40 },
     "seriesTagline": { "type": "string", "maxLength": 80 },
     "provider": {
@@ -37,6 +40,12 @@
     "tighten": { "type": "boolean" },
     "plan": { "type": "object", "description": "可选，外部导演分镜方案（storyboard.plan.v1），提供时跳过内置 AI/规则分镜" },
     "planFile": { "type": "string", "description": "可选，项目内外部导演分镜 JSON 文件路径，与 plan 二选一" },
+    "motion": { "type": "object", "description": "可选，外部动效方案（motion.plan.v1）" },
+    "motionFile": { "type": "string", "description": "可选，外部动效方案文件路径" },
+    "publish": { "type": "object", "description": "可选，三平台发布文案包（publish.pack.v1）" },
+    "publishFile": { "type": "string", "description": "可选，三平台发布文案文件路径" },
+    "scriptReview": { "type": "object", "description": "可选，口播预检契约（script.review.v1）" },
+    "mediaReview": { "type": "object", "description": "可选，视觉选图复核契约（media.review.v1）" },
     "aiBrief": { "type": "string", "maxLength": 800, "description": "给分镜模型的补充要求，会开启 AI 分镜" },
     "ai": {
       "type": "object",

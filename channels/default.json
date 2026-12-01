@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "default",
+  "name": "默认口播频道",
+  "styleId": "amber",
+  "stylePack": "",
+  "aspectRatio": "9:16",
+  "targets": ["9:16"],
+  "photoOrientation": "match",
+  "avoidTextPhotos": true,
+  "mastheadMode": "first",
+  "motion": "standard",
+  "voiceProfile": {
+    "provider": "voicestudio",
+    "voice": "",
+    "gapSeconds": 0.26,
+    "leadIn": 0.25,
+    "tighten": true
+  },
+  "digitalHuman": {
+    "enabled": false,
+    "reference": "",
+    "variant": "closeup"
+  },
+  "safeZone": "tri-platform",
+  "pronunciationDict": {},
+  "promptRules": {
+    "global": "",
+    "storyboard": "",
+    "motion": ""
+  }
+}

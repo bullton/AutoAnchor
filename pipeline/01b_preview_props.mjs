@@ -21,14 +21,14 @@ if (!fs.existsSync(slidesFile)) {
 }
 
 const payload = JSON.parse(fs.readFileSync(slidesFile, "utf8"));
-const uiFile = path.join(paths.root, "pipeline", "ui.json");
+const scopedUiFile = paths.episodeDir || process.env.OD_OUTPUT_DIR ? path.join(paths.output, "ui.json") : "";
+const uiFile = scopedUiFile && fs.existsSync(scopedUiFile) ? scopedUiFile : path.join(paths.root, "pipeline", "ui.json");
 const ui = fs.existsSync(uiFile) ? JSON.parse(fs.readFileSync(uiFile, "utf8")) : {};
 const spec = readVideoSpec();
 const fps = Number(spec.fps) || 30;
 const gap = Number(ui.gap ?? 0.26) || 0;
 const styleId = ui.styleId || "amber";
 const motionMode = ui.motion || "standard";
-const motionConfig = readMotion();
 
 const scriptHash =
   payload?.meta?.scriptHash ||
@@ -37,6 +37,7 @@ const scriptHash =
     if (!speech.trim()) return "";
     return crypto.createHash("sha1").update(speech.replace(/\s+/g, "")).digest("hex").slice(0, 16);
   })();
+const motionConfig = readMotion({ episodeDir: paths.episodeDir, scriptHash });
 
 const photoDir = path.join(paths.root, "assets", "photos");
 const photoOut = path.join(paths.remotion, "public", "photos");
@@ -125,7 +126,7 @@ const scenes = rawScenes.map((scene, sceneIndex) => {
   const emphasisCues = alignEmphasisCues(scene, cues, end - start);
   return {
     ...scene,
-    motion: resolveMotionForScene(motionConfig, sceneIndex),
+    motion: resolveMotionForScene(motionConfig, sceneIndex, scene.id),
     photo,
     photoAspect: photoAspectOf(photo, { photoOut, ffprobeBin: paths.ffprobe, cache: photoCache }),
     photoFocus: scene.layout === "hero" ? "center 42%" : "center 38%",

@@ -1,169 +1,122 @@
 ---
 name: oral-video-studio
-description: 把文案、章节素材、数字人参考视频和参考音色，做成 1080×1920 的竖屏口播视频。适用于需要在本机完成分镜、配音、字幕、Remotion 渲染与合成的任务，也支持由 Agent 用 Job Spec 一句话调用。
+description: 把文案、频道模板、章节素材、数字人参考视频和参考音色，做成多画幅口播短视频（默认 1080×1920 @ 30fps）。支持独立模式（standalone）与 WorkBuddy Agent 驱动模式（agent），支持多剧集独立工作区、持久化 FIFO 批量队列与 6 大 AI 认知契约。
 ---
 
-# 口播工坊
+# 口播工坊（Oral Video Studio）
 
-一套可独立运行在本机的竖屏口播视频流水线。页面负责可视化调参，Agent 负责把自然语言变成同一份 Job Spec；两条入口共用同一条流水线和同一个 `output/`。
+## 行为红线（调用方 Agent 必守）
 
-- 成片规格：1080×1920，30fps，H.264 + AAC
-- 五阶段：生成分镜 → 合成配音 → 时间轴与字幕 → 渲染画面 → 合成成片
-- 可选数字人：配音后调用 Kaggle LatentSync 生成对口型片段，再进入时间轴、渲染与成片（开启后共六阶段）
-- 项目内自带页面、流水线、Remotion 源码与素材；模型、Python 环境和密钥通过本机私有配置接入
+1. **严禁修改本仓库代码（只读制片边界）**：本仓库的代码与工程修改权限**仅限研发开发环境**；任何通过本 Skill 调用口播工坊的外部 Agent（如 WorkBuddy）身份仅为**制片执行者（Operator）**，严禁编辑、覆写、重构或删除 `pipeline/`、`server/`、`agent/`、`remotion/src/`、`scripts/`、`tests/`、`server.mjs`、`app.js`、`index.html`、`styles.css`、`package.json`、`SKILL.md`、`AGENTS.md` 等任何代码与工程文件。
+2. **禁止在本程序根目录建立制片工作区**：其他 Agent 禁止将 `oral-video-studio` 根目录作为日常制片工作区，禁止在根目录下新建临时文案、契约 JSON 草稿或业务子目录；必须在**外部独立制片目录**（例如 `d:\video-workspace\`）中存放文案与临时契约，并通过绝对路径或 `--server http://127.0.0.1:4310` 调用确定性 CLI（如 `node <STUDIO_ROOT>\agent\cli.mjs ...`）。
+3. **报错即停、禁止绕过**：任何 CLI、契约校验、单实例锁、队列或渲染报错时，必须将完整错误信息与日志原样汇报给用户，严禁自行修改源码、删除 `.server.lock` 或绕过校验来“修复”。
+
+一套面向小团队可批量复制、双模式运行的本地口播短视频工厂：
+- **双运行模式**（默认 `agent` 模式）：
+  - `agent`（WorkBuddy 驱动模式，默认及 `OD_RUNTIME_MODE=agent`）：**零项目内 LLM Key 依赖**，宿主 Agent 直接在当前会话完成 6 个 AI 认知决策并通过 `agent/cli.mjs` 落盘，随后由持久化队列确定性直出。
+  - `standalone`（独立模式）：WebUI + 内置 OpenAI 兼容接口完成全流程。
+- **单实例保护（`output/.server.lock`）**：同一工作区同一时间只允许运行 1 个 WebUI 服务实例——若已有实例正在执行或排队任务，禁止起新实例；若已有实例空闲，新启动会自动接管并优雅关闭旧空闲实例。
+- **双入口隔离**：支持 `channels/<channelId>.json` 频道模板、`episodes/<channelId>/<episodeId>/` 剧集独立工作区与 `output/queue.json` 持久化 FIFO 批量队列，同时向下兼容传统单集 `input/script.txt` / `output/` 与 `npm run make`。
 
 ## 目录
 
-```
-agent/            Agent 入口与 Job Spec schema
-assets/           数字人参考、音色、配图、章节素材
+```text
+agent/            WorkBuddy CLI (cli.mjs)、传统入口 (run.mjs)、Job Spec schema.json
+assets/           数字人参考、音色、配图、章节素材、领域规则包
+channels/         频道标准模板（channels/default.json 可入库共享）
 config/           private.example.json（模板）；private.json（本机私有，gitignore）
-input/            script.txt（文案）、series.json（系列名/副标题）
-output/           当前分镜、配音、字幕、成片
-pipeline/         阶段脚本、TTS 适配、Kaggle 数字人、动效与布局
-remotion/         视频模板（src）与静态资源（public）
-setup.html       首次配置向导
+episodes/         剧集独立工作区 episodes/<channelId>/<episodeId>/（gitignore）
+input/            传统单集兼容入口 script.txt、series.json
+output/           传统单集产物与队列持久化 output/queue.json
+pipeline/         阶段脚本、contracts.mjs（6 大认知契约）、channels.mjs、episodes.mjs
+remotion/         Remotion 4 视频工程（24 种构图变体 + 8 套视觉风格 + 动态画幅）
+server/           模块化 HTTP + SSE 服务（queue.mjs + routes/episodes.mjs 等）
 SKILL.md          本文件
 ```
 
-## 安装
+## WorkBuddy 全自动直出 SOP（Agent 模式默认流程）
 
-1. 安装依赖（只需要一次）：
+在 WorkBuddy 等宿主 Agent 中执行口播制片任务时，**默认采用全自动直出 SOP**（无需项目内 AI Key，仅在用户明确调试分镜时才传 `--stop-at preview`）；所有文案与临时契约文件均应放在外部独立工作区，通过 `node <STUDIO_ROOT>\agent\cli.mjs` 调用（`<STUDIO_ROOT>` 为本程序目录，如 `d:\oral-video-studio`）：
+
+1. **一次读全环境上下文**：
+   ```powershell
+   node <STUDIO_ROOT>\agent\cli.mjs inspect-context --channel default
+   ```
+   获取当前运行模式（`runtime`）、频道模板规范（`channel`）、可用音色（`voices`）、数字人（`avatars`）、风格包（`stylePacks`）、队列状况（`queue`）以及用户在 WebUI 提交的未处理审片打回意见（`pendingReviews`）。
+
+2. **创建独立剧集工作区**：
+   ```powershell
+   node <STUDIO_ROOT>\agent\cli.mjs create-episode --channel default --script-file .\script.txt --title "可选主标题" --tagline "可选副标题"
+   ```
+   返回 `{ episodeId, channelId, scriptHash, sentences, dir }`，其中 `sentences` 为编号句列表（`s01`, `s02`, ...）。
+
+3. **宿主 Agent 推理生成 6 大认知契约（绑定同一 `scriptHash`）**：
+   在外部工作区直接生成以下 JSON 文件（均经 `pipeline/contracts.mjs` 统一校验）：
+   - **CP1 `script.review.v1`**（可选）：口播Hook评分、敏感词/多音字提示与清洗建议。
+   - **CP2 `storyboard.plan.v1`**（核心）：分镜方案，严格遵循 [pipeline/prompts/director.v1.md](file:///d:/oral-video-studio/pipeline/prompts/director.v1.md) 与 `pipeline/plan.mjs`（10 幕角色 × 24 构图变体，连续覆盖全部分句，第 1 幕 `hook`、末幕 `closing`，相邻变体不重复）。
+   - **CP3 `motion.plan.v1`**（核心）：逐幕动效方案（`theme`, `summary`, `recipes`, `assignments`），写入后自动跳过项目内置 LLM 请求。
+   - **CP4 `media.review.v1`**（可选）：看图复核后对特定幕的换词/指定路径修补。
+   - **CP5 `publish.pack.v1`**（推荐）：小红书 / 视频号 / 抖音三平台标题、正文、标签与置顶评论。
+   - **CP6 `qa.action.v1`**（可选）：QA 异常诊断与定向修补指令。
+
+4. **校验落盘并入队直出**：
+   ```powershell
+   node <STUDIO_ROOT>\agent\cli.mjs apply-contracts --episode <episodeId> --plan .\plan.json --motion .\motion.json --publish .\publish.json
+   node <STUDIO_ROOT>\agent\cli.mjs enqueue --episode <episodeId> --wait
+   ```
+   - `apply-contracts` 会自动校验契约、落盘至 `episodes/<channel>/<episodeId>/contracts/` 并立即刷新 WebUI 可见的 `artifacts/props.json` 预览稿。
+   - `enqueue --wait` 将剧集投入持久化 FIFO 批量队列并逐行输出 NDJSON 进度事件直至完成（仅调试分镜时可加 `--stop-at preview` 暂停在预览阶段）。
+   - 如需多期连发，可连续执行 `create-episode` → `apply-contracts` → `enqueue`（不传 `--wait`），最后通过 `queue-status` 统一巡检。
+
+5. **自动验收与审片闭环**：
+   ```powershell
+   node agent/cli.mjs inspect-media --episode <episodeId>
+   node agent/cli.mjs inspect-qa --episode <episodeId>
+   ```
+   核验 `qa-report.json`、`qa-contact-sheet.jpg` 与 `deliverables/` 交付清单。若用户在 WebUI 提交了 `review.json` 打回意见，下次对话只需执行 `inspect-context` 读取 `pendingReviews`，局部修订对应契约后重新 `apply-contracts` + `enqueue` 即可。
+
+### `agent/cli.mjs` 子命令速查
+
+| 子命令 | 用途 |
+| :--- | :--- |
+| `inspect-context` | `[--channel <id>] [--episode <id>]` 获取频道模板、音色/数字人/风格包、队列与待处理审片 |
+| `create-episode` | `--channel <id> (--script-file <path> \| --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>]` |
+| `apply-contracts` | `--episode <id> [--review <f>] [--plan <f>] [--motion <f>] [--media-review <f>] [--publish <f>] [--qa-action <f>] [--no-preview]` |
+| `inspect-media` | `--episode <id>` 返回每幕配图路径、尺寸与来源元数据 |
+| `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |
+| `queue-status` | `[--episode <id>]` 查询队列排队与单集进度 |
+| `inspect-qa` | `--episode <id>` 读取 QA 报告、关键帧拼图路径、成片路径与审片状态 |
+
+## 安装与环境配置
+
+1. 安装依赖（首次）：
    ```powershell
    npm --prefix remotion install
    python -m pip install -r requirements.txt
    ```
-2. 首次配置，任选一种：
-   - 一条命令走完预检、配置和体检：`npm run bootstrap`；
-   - 运行 `npm start`，浏览器打开 `http://127.0.0.1:4310`，未配置时会自动进入首次配置页；
-   - 或在终端运行 `npm run setup`，只填探测不到的路径；已探测到的 Python、FFmpeg、Chrome、模型目录会直接采用，并自动校验所选配音方案与样本声音是否可用。
-   - 样本声音必须是用户自己的录音（建议 3-10 秒、干净人声），保存在 `assets/voice-ref/`，不会进入仓库；没有样本时不能使用克隆类配音方案。
-3. 体检：
+2. 首次配置（三选一）：
+   - `npm run bootstrap`（自动预检 + 配置 + 体检）
+   - `npm start` 启动后访问 `http://127.0.0.1:4310`
+   - `npm run setup` 终端向导
+3. 环境体检与校验：
    ```powershell
    npm run doctor
-   ```
-4. 启动工作台：
-   ```powershell
-   npm start
+   npm run check
+   npm test
    ```
 
-私有参数只写入 `config/private.json`，不要提交、不要贴到聊天或日志里。需要分享项目时保留 `config/private.example.json` 即可。
+## 向下兼容入口：`agent/run.mjs`（Job Spec 单次调用）
 
-## 页面里的五步
-
-1. **文案**：写文案，填写系列名与副标题；在同屏选择数字人参考视频和配音音色，查看素材章节概况。
-2. **配音**：选择引擎、参考音色、句间停顿；高级参数按引擎变化。
-3. **画面**：上传/分章素材，调整数字人布局、风格、动效；可开启 Kaggle 生成口型数字人并选择半身/全身版本；分镜预览里可直接换图或调整单幕布局。
-4. **运行台**：开始生成、看阶段实时日志（含 Kaggle 数字人）、播放或下载成片。
-5. **历史**：每次运行保留配置快照、日志与成片。
-
-## Agent 调用
-
-Agent 不需要操作页面。读取 `agent/schema.json`，把语义参数写成 JSON，然后运行：
+原有 Job Spec 调用方式完整保留，并自动接入持久化队列（任务运行中不再报 409，自动排队等待）：
 
 ```powershell
 node agent/run.mjs --job job.json
 ```
 
-服务未启动时会自动拉起；已有服务则直接复用。输出是逐行 JSON 事件，便于 Agent 解析：
+`agent/schema.json` 支持全部传统字段及扩展字段：`channelId`、`episodeId`、`stopAt`（`""` / `"preview"`）、`plan` / `planFile`、`motion` / `motionFile`、`publish` / `publishFile`、`scriptReview`、`mediaReview`。
 
-```json
-{"event":"accepted","id":"20261122-153000"}
-{"event":"status","status":"running","stage":2,"note":"合成配音","progress":0.42}
-{"event":"done","id":"20261122-153000","finalVideo":".../output/runs/20261122-153000/final.mp4","duration":38.6}
-```
+## 安全与隐私边界
 
-常用参数：
-
-- `--server http://127.0.0.1:4310`：指定控制台地址
-- `--no-start-server`：只复用已运行的服务
-- `--timeout-min 120`：超时时间
-
-### Job Spec 示例
-
-```json
-{
-  "script": "第一句文案。\n第二句文案。\n最后一句收束。",
-  "seriesTitle": "终端运维自动化",
-  "seriesTagline": "一组真实数据，算清半年回本",
-  "provider": "voicestudio",
-  "voice": "your-voice.wav",
-  "styleId": "amber",
-  "motion": "standard",
-  "gapSeconds": 0.26,
-  "aiBrief": "整体克制，数据段要有扫描感，结尾放慢",
-  "layout": {
-    "mode": "video",
-    "avatar": { "src": "assets/avatar/example.mp4", "width": 0.34, "x": 0.5, "y": 0.78 }
-  },
-  "digitalHuman": {
-    "enabled": true,
-    "reference": "assets/avatar/example.mp4",
-    "variant": "closeup",
-    "timeoutMin": 120
-  }
-}
-```
-
-字段说明：
-
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `script` / `scriptFile` | 二选一 | 完整文案；`scriptFile` 必须是项目内文件 |
-| `seriesTitle` | 否 | 系列名，留空则从文案提炼 |
-| `seriesTagline` | 否 | 副标题 |
-| `provider` | 否 | `voicestudio` / `local3` / `cosyvoice` / `indextts` / `kaggle` / `edge` |
-| `voice` | 否 | `assets/voice-ref` 下的文件名 |
-| `styleId` | 否 | `amber` / `tech` / `paper` / `mono` |
-| `motion` | 否 | `light` / `standard` / `strong` |
-| `gapSeconds` | 否 | 句间停顿，0.12–0.6 |
-| `aiBrief` | 否 | 给 AI 分镜的补充要求；填写即开启 AI 分镜 |
-| `layout` | 否 | 覆盖数字人布局 |
-| `digitalHuman` | 否 | 开启 Kaggle LatentSync；`enabled`、`reference`、`variant`（closeup/fullbody/auto）、`timeoutMin` |
-| `resume` | 否 | 默认 `true`，复用未变化的分镜和配音 |
-| `forceAll` | 否 | `true` 时从头生成 |
-
-## 输出
-
-- 当前分镜与预览：`output/props.json`、`output/slides.json`
-- 每次任务：`output/runs/<时间戳>/`
-  - `final.mp4` 成片
-  - `voice.wav`、`timeline.json`、`subtitles.srt|ass`
-  - `avatar.mp4`、`digital-human.json`（开启数字人时）
-  - `job.json`、`run.log`、`config.json`
-- 页面通过 `/media/run/<id>/final.mp4` 播放。
-
-## 私有化配置
-
-`config/private.json` 的完整结构见 `config/private.example.json`。关键分组：
-
-- `paths`：Python、FFmpeg、Chrome、模型根目录、依赖根目录、VoiceStudio、IndexTTS、Kaggle Python/CLI、参考音色目录
-- `tts`：按 provider 覆盖配音参数；`refWav`/`promptWav` 指向用户自己的样本声音，`refText` 是样本朗读文本；这些字段只写私有配置，不进入 `pipeline/tts/config.json`
-- `kaggle`：用户名、API Key / Token、数据集、Notebook、加速器与等待上限；也可使用本机 `~/.kaggle/kaggle.json`
-- `ai`：OpenAI 兼容接口地址、模型、Key；也可只写 `keyEnv` 从环境变量取
-
-首次配置页只收集这些参数，不会改动代码。把项目复制给他人时，删除 `config/private.json`，对方打开页面会自动进入向导。
-
-## WorkBuddy 模型
-
-- WorkBuddy 官方文档没有提供“项目内服务直接读取当前会话模型凭证”的接口，因此**不能**从流水线里直接调用 Agent 当前会话模型。
-- 在 WorkBuddy 里由 Agent 执行本 Skill 时，语义理解天然使用当前会话模型；Agent 负责生成 Job Spec 和调用命令。
-- 页面里的 AI 分镜需要独立配置。首次配置页支持从本机 WorkBuddy 自定义模型配置导入（本地 `models.json`，常见位置 `~/.workbuddy/models.json`，Windows 也可为 `%USERPROFILE%\.workbuddy\models.json`）；导入后密钥只写入私有配置，不回显到页面。
-- 也可以手动填写任意 OpenAI 兼容接口（DeepSeek、通义、Ollama 等）。
-
-## 故障排查
-
-- **页面打不开**：确认 `npm start` 正在运行，默认 `http://127.0.0.1:4310`。
-- **Python 未找到**：运行 `npm run setup`，把 Python 指向已安装 TTS 依赖的虚拟环境。
-- **缺少样本声音**：在首次配置页上传自己的 3-10 秒录音，或在 `npm run setup` 中填写样本路径；不要使用他人音色。
-- **VoiceStudio 未启动**：在配音页点“现在启动”，或确认 `paths.voiceStudioRoot/server.env.json` 配置正确。
-- **渲染失败**：运行 `npm --prefix remotion install`；首次渲染可能需要下载 Chromium。
-- **AI 分镜回退规则版**：检查 `config/private.json` 的 `ai.enabled`、Key 或 `keyEnv`；失败不会阻塞出片。
-- **模型缺失**：`npm run doctor` 会列出模型、依赖、Kaggle 凭据和音色目录状态。大模型不随项目分发。
-- **数字人失败**：确认参考素材是视频、Kaggle 已登录且有 GPU 配额；日志会回传 Kaggle 任务页与末段错误。首次运行约 40–55 分钟，之后复用数据集缓存。
-
-## 安全
-
-- 不把 `config/private.json`、`.env`、参考音频、VoiceStudio 音色缓存、成片提交到仓库。
-- 页面和 Agent 日志不应打印密钥；服务端返回 AI 配置时会自动隐藏 Key。
-- 分享项目时只保留 `config/private.example.json` 和示例素材；每个使用者首次配置时提供自己的样本声音。
+- 绝不提交 `config/private.json`、`.env`、`config/.kaggle/`、`episodes/`、`deliverables/`、`output/`、个人音色/头像/成片与个人运行态 JSON。
+- `channels/*.json` 可提交至 Git 共享，禁止写入任何 `apiKey`/`token`/`password` 或本机绝对路径（由 `validateChannelSafety()` 强制拦截）。
+- 页面和 Agent 日志禁止打印密钥；服务端返回配置均经 `maskedPrivate()` 脱敏。

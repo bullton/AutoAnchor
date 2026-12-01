@@ -49,7 +49,9 @@ const scriptHash = crypto
   .update(raw.replace(/^\uFEFF/, "").replace(/\s+/g, ""))
   .digest("hex")
   .slice(0, 16);
-const photoOverrideFile = path.join(paths.root, "pipeline", "photo-overrides.json");
+const photoOverrideFile = paths.episodeDir
+  ? path.join(paths.output, "photo-overrides.json")
+  : path.join(paths.root, "pipeline", "photo-overrides.json");
 
 const DISCOURSE =
   /^(数据显示|更关键的是|值得注意的是|更重要的是|简单来说|总的来说|首先|其次|最后|此外|同时|因此|所以|但是|不过|其实|换句话说|我们发现|我认为|我们的)[，,：:]?\s*/;
@@ -478,18 +480,24 @@ function logScene(scene) {
 function readExternalPlan() {
   let raw = null;
   try {
-    const file = planArg ? planPath : [path.join(path.dirname(outPath), "plan.json"), path.join(paths.output, "plan.json")]
-      .find((candidate) => fs.existsSync(candidate));
+    const episodePlan = paths.episodeDir ? path.join(paths.episodeDir, "contracts", "plan.json") : "";
+    const file = planArg
+      ? planPath
+      : [episodePlan, path.join(path.dirname(outPath), "plan.json"), path.join(paths.output, "plan.json")]
+          .filter(Boolean)
+          .find((candidate) => fs.existsSync(candidate));
     if (!file) return null;
     raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
     const meta = raw?.meta || {};
+    const fromContract = Boolean(episodePlan && path.resolve(file) === path.resolve(episodePlan));
     if (!planArg) {
-      if (meta.source !== "external") return null;
-      if (meta.scriptHash && meta.scriptHash !== scriptHash) {
-        console.warn(`[01] 外部方案与当前文案不一致（${String(meta.scriptHash).slice(0, 8)} ≠ ${scriptHash.slice(0, 8)}），已忽略`);
+      if (!fromContract && meta.source !== "external") return null;
+      const hash = meta.scriptHash || raw?.scriptHash;
+      if (hash && hash !== scriptHash) {
+        console.warn(`[01] 外部方案与当前文案不一致（${String(hash).slice(0, 8)} ≠ ${scriptHash.slice(0, 8)}），已忽略`);
         return null;
       }
-      if (!meta.scriptHash) return null;
+      if (!fromContract && !hash) return null;
     }
     const detailed = normalizePlanDetailed(raw, sentences.length);
     if (!detailed.ok || !detailed.scenes) {
@@ -883,6 +891,28 @@ console.log(
   `[01] 主标：${String(series.title || "").replace(/\n+/g, " / ")}` +
     (series.tagline ? ` · 副标：${String(series.tagline).replace(/\n+/g, " / ")}` : ""),
 );
+
+if (paths.episodeDir) {
+  const mediaReviewFile = path.join(paths.episodeDir, "contracts", "media.review.json");
+  if (fs.existsSync(mediaReviewFile)) {
+    try {
+      const mr = JSON.parse(fs.readFileSync(mediaReviewFile, "utf8").replace(/^\uFEFF/, ""));
+      if (!mr?.scriptHash || mr.scriptHash === scriptHash) {
+        for (const ov of Array.isArray(mr?.overrides) ? mr.overrides : []) {
+          if (ov?.action !== "replace") continue;
+          const scene = scenes.find((s) => s.id === ov.sceneId);
+          if (!scene) continue;
+          if (ov.photoKey) scene.photoKey = ov.photoKey;
+          if (ov.newQuery) scene.photoQuery = ov.newQuery;
+          if (ov.localPath) {
+            scene.localPhotoPath = ov.localPath;
+            scene.photoSource = "material";
+          }
+        }
+      }
+    } catch {}
+  }
+}
 
 refineScenePhotoQueries(scenes, { seriesTitle: series.title, seriesTagline: series.tagline });
 for (const scene of scenes) {

@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { privatePaths } from "../../pipeline/private.mjs";
+import { privatePaths, runtimeState } from "../../pipeline/private.mjs";
+import { getEpisode, updateEpisode } from "../../pipeline/episodes.mjs";
 import { runVideoQa } from "../../pipeline/qa-checks.mjs";
 import {
   RUNS_DIR,
+  broadcast,
   fileOk,
   publicJob,
   readBody,
@@ -15,60 +17,197 @@ import {
   writeJson,
 } from "../context.mjs";
 import { prepState } from "../services/plan-motion.mjs";
-import { killTree, listRuns, startAgentJob, startJob } from "../services/runner.mjs";
+import { defaultQueue } from "../services/queue.mjs";
+import { killTree, listRuns } from "../services/runner.mjs";
 
 export async function handleRunRoutes(req, res, { pathname }) {
+  if (pathname === "/api/instance/status" && req.method === "GET") {
+    const snap = defaultQueue.snapshot();
+    const queuedCount = snap.counts?.queued || 0;
+    const prepRunning = state.storyboardPrep?.state === "running";
+    const busy = Boolean(state.activeJob || defaultQueue.isRunning() || queuedCount > 0 || prepRunning);
+    sendJson(res, 200, {
+      ok: true,
+      pid: process.pid,
+      mode: runtimeState().mode,
+      busy,
+      runningJob: state.activeJob?.id || null,
+      queuedCount,
+      prepRunning,
+    });
+    return true;
+  }
+
+  if (pathname === "/api/instance/shutdown" && req.method === "POST") {
+    const body = await readBody(req);
+    if (state.instanceToken && String(body?.token || "") !== state.instanceToken) {
+      sendJson(res, 403, { ok: false, error: "无权关闭该实例" });
+      return true;
+    }
+    const snap = defaultQueue.snapshot();
+    const queuedCount = snap.counts?.queued || 0;
+    const prepRunning = state.storyboardPrep?.state === "running";
+    const busy = Boolean(state.activeJob || defaultQueue.isRunning() || queuedCount > 0 || prepRunning);
+    if (busy) {
+      sendJson(res, 409, { ok: false, busy: true, error: "当前有任务在运行或排队，拒绝关闭" });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, pid: process.pid });
+    if (typeof state.onGracefulShutdown === "function") {
+      setImmediate(() => state.onGracefulShutdown());
+    }
+    return true;
+  }
+
   if (pathname === "/api/run" && req.method === "GET") {
-    sendJson(res, 200, { job: publicJob(state.currentJob), running: Boolean(state.activeJob) });
+    sendJson(res, 200, {
+      job: publicJob(state.currentJob),
+      running: Boolean(state.activeJob),
+      queue: defaultQueue.snapshot(),
+    });
     return true;
   }
 
   if (pathname === "/api/agent/run" && req.method === "POST") {
-    if (state.activeJob) {
-      sendJson(res, 409, { error: "已有任务在运行" });
+    const body = await readBody(req);
+    if (body.episodeId) {
+      const detail = getEpisode(body.episodeId, { channelId: body.channelId || "" });
+      if (!detail) {
+        sendJson(res, 404, { error: `剧集不存在：${body.episodeId}` });
+        return true;
+      }
+      const [item] = defaultQueue.enqueue({
+        episodeId: detail.episode.id,
+        channelId: detail.episode.channelId,
+        title: detail.episode.title || detail.episode.id,
+        stopAt: body.stopAt === "preview" ? "preview" : "",
+        options: {
+          resume: body.resume !== false,
+          forceStoryboard: body.forceStoryboard === true,
+          forceAll: body.forceAll === true,
+          reuseVoice: body.reuseVoice !== false,
+          reuseDigitalHuman: body.reuseDigitalHuman !== false,
+          source: "agent",
+        },
+      });
+      if (item.status === "error") {
+        sendJson(res, 400, { error: item.error || "入队失败" });
+        return true;
+      }
+      if (item.status === "queued") {
+        try {
+          broadcast("episode", updateEpisode(detail.episode.id, { status: "queued" }, { channelId: detail.episode.channelId }));
+        } catch {}
+      }
+      const active = state.activeJob && state.activeJob.id === item.runId ? state.activeJob : null;
+      sendJson(res, 202, {
+        ok: true,
+        id: item.runId || "",
+        queueItemId: item.id,
+        episodeId: detail.episode.id,
+        position: item.position,
+        queued: item.status === "queued",
+        source: "agent",
+        reusedStages: active?.reusedStages || [],
+        outputDir: active?.dir || detail.paths.artifactsDir,
+      });
       return true;
     }
-    if (state.storyboardPrep?.state === "running") {
+
+    if (!defaultQueue.isRunning() && state.storyboardPrep?.state === "running") {
       sendJson(res, 409, { error: "分镜正在生成，请稍候再开始" });
       return true;
     }
-    const body = await readBody(req);
-    try {
-      const job = startAgentJob(body);
-      sendJson(res, 202, {
-        ok: true,
-        id: job.id,
-        source: "agent",
-        reusedStages: job.reusedStages,
-        outputDir: job.dir,
-      });
-    } catch (err) {
-      sendJson(res, 400, { error: err?.message || String(err) });
+    const [item] = defaultQueue.enqueue({
+      title: String(body.seriesTitle || body.script || "Agent 任务").replace(/\s+/g, " ").trim().slice(0, 40),
+      payload: { source: "agent", spec: body },
+    });
+    if (item.status === "error") {
+      sendJson(res, 400, { error: item.error || "启动失败" });
+      return true;
     }
+    const active = state.activeJob && state.activeJob.id === item.runId ? state.activeJob : null;
+    sendJson(res, 202, {
+      ok: true,
+      id: item.runId || "",
+      queueItemId: item.id,
+      position: item.position,
+      queued: item.status === "queued",
+      source: "agent",
+      reusedStages: active?.reusedStages || [],
+      outputDir: active?.dir || "",
+    });
     return true;
   }
 
   if (pathname === "/api/run" && req.method === "POST") {
-    if (state.activeJob) {
-      sendJson(res, 409, { error: "已有任务在运行" });
+    const body = await readBody(req);
+    if (body.episodeId) {
+      const detail = getEpisode(body.episodeId, { channelId: body.channelId || "" });
+      if (!detail) {
+        sendJson(res, 404, { error: `剧集不存在：${body.episodeId}` });
+        return true;
+      }
+      const [item] = defaultQueue.enqueue({
+        episodeId: detail.episode.id,
+        channelId: detail.episode.channelId,
+        title: detail.episode.title || detail.episode.id,
+        stopAt: body.stopAt === "preview" ? "preview" : "",
+        options: {
+          resume: body.resume !== false,
+          forceStoryboard: body.forceStoryboard === true,
+          forceAll: body.forceAll === true,
+          reuseVoice: body.reuseVoice !== false,
+          reuseDigitalHuman: body.reuseDigitalHuman !== false,
+          config: body.config && typeof body.config === "object" ? body.config : {},
+          source: "ui",
+        },
+      });
+      if (item.status === "error") {
+        sendJson(res, 400, { error: item.error || "启动失败" });
+        return true;
+      }
+      if (item.status === "queued") {
+        try {
+          broadcast("episode", updateEpisode(detail.episode.id, { status: "queued" }, { channelId: detail.episode.channelId }));
+        } catch {}
+      }
+      const active = state.activeJob && state.activeJob.id === item.runId ? state.activeJob : null;
+      sendJson(res, 202, {
+        id: item.runId || "",
+        queueItemId: item.id,
+        episodeId: detail.episode.id,
+        position: item.position,
+        queued: item.status === "queued",
+        reusedStages: active?.reusedStages || [],
+        reuseVoiceFrom: active?.reuseVoiceFrom || null,
+        reuseDigitalHumanFrom: active?.reuseDigitalHumanFrom || null,
+      });
       return true;
     }
-    if (state.storyboardPrep?.state === "running") {
+
+    if (!defaultQueue.isRunning() && state.storyboardPrep?.state === "running") {
       sendJson(res, 409, { error: "分镜正在生成，请稍候再开始" });
       return true;
     }
-    const body = await readBody(req);
-    try {
-      const job = startJob(body);
-      sendJson(res, 202, {
-        id: job.id,
-        reusedStages: job.reusedStages,
-        reuseVoiceFrom: job.reuseVoiceFrom,
-        reuseDigitalHumanFrom: job.reuseDigitalHumanFrom,
-      });
-    } catch (err) {
-      sendJson(res, 400, { error: err?.message || String(err) });
+    const [item] = defaultQueue.enqueue({
+      title: String(body.seriesTitle || body.script || "控制台任务").replace(/\s+/g, " ").trim().slice(0, 40),
+      payload: { ...body, source: "ui" },
+    });
+    if (item.status === "error") {
+      sendJson(res, 400, { error: item.error || "启动失败" });
+      return true;
     }
+    const active = state.activeJob && state.activeJob.id === item.runId ? state.activeJob : null;
+    sendJson(res, 202, {
+      id: item.runId || "",
+      queueItemId: item.id,
+      position: item.position,
+      queued: item.status === "queued",
+      reusedStages: active?.reusedStages || [],
+      reuseVoiceFrom: active?.reuseVoiceFrom || null,
+      reuseDigitalHumanFrom: active?.reuseDigitalHumanFrom || null,
+    });
     return true;
   }
 
@@ -203,6 +342,8 @@ export async function handleRunRoutes(req, res, { pathname }) {
       logs: state.currentJob ? state.currentJob.logs.slice(-300) : [],
       running: Boolean(state.activeJob),
       prep: prepState(),
+      queue: defaultQueue.snapshot(),
+      runtime: runtimeState(),
     };
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
     const timer = setInterval(() => {
