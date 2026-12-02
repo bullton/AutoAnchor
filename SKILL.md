@@ -48,7 +48,7 @@ SKILL.md          本文件
    ```powershell
    node <STUDIO_ROOT>\agent\cli.mjs create-episode --channel default --script-file .\script.txt --title "可选主标题" --tagline "可选副标题"
    ```
-   返回 `{ episodeId, channelId, scriptHash, sentences, dir }`，其中 `sentences` 为编号句列表（`s01`, `s02`, ...）。
+   返回 `{ episodeId, channelId, scriptHash, sentences, dir, workspaceDir }`，其中 `sentences` 为编号句列表（`s01`, `s02`, ...）。当 `--script-file` 位于外部工作区目录时会自动记录 `workspaceDir`（也可显式传 `--workspace <dir>` 或 `--no-workspace-sync`），成片完成后除写入 `episodes/<channel>/<episodeId>/deliverables/` 外，还会自动镜像同步一份到 `<workspaceDir>/deliverables/`。
 
 3. **宿主 Agent 推理生成 6 大认知契约（绑定同一 `scriptHash`）**：
    在外部工作区直接生成以下 JSON 文件（均经 `pipeline/contracts.mjs` 统一校验）：
@@ -80,7 +80,7 @@ SKILL.md          本文件
 | 子命令 | 用途 |
 | :--- | :--- |
 | `inspect-context` | `[--channel <id>] [--episode <id>]` 获取频道模板、音色/数字人/风格包、队列与待处理审片 |
-| `create-episode` | `--channel <id> (--script-file <path> \| --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>]` |
+| `create-episode` | `--channel <id> (--script-file <path> \| --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>] [--workspace <dir>] [--no-workspace-sync]` |
 | `apply-contracts` | `--episode <id> [--review <f>] [--plan <f>] [--motion <f>] [--media-review <f>] [--publish <f>] [--qa-action <f>] [--no-preview]` |
 | `inspect-media` | `--episode <id>` 返回每幕配图路径、尺寸与来源元数据 |
 | `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |

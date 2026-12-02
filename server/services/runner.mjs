@@ -500,6 +500,13 @@ export function prepareJobReuse(
       markStageReused(job, 1, "复用剧集分镜");
     }
     if (!reuseVoice || job.stopAt === "preview") return;
+    const epVoice = path.join(job.dir, "voice.wav");
+    const epTimeline = path.join(job.dir, "timeline.json");
+    const epSlidesMatched = !epHash || !slidesObj?.meta?.scriptHash || slidesObj.meta.scriptHash === epHash;
+    if (epSlidesMatched && fileOk(epVoice, 4096) && fileOk(epTimeline, 10)) {
+      markStageReused(job, 2, "复用本集配音");
+      job.reuseVoiceFrom = job.episodeId || "episode";
+    }
     const pair = findMatchedVoiceAndDigitalHuman(
       epHash,
       job.config,
@@ -508,7 +515,7 @@ export function prepareJobReuse(
       job.digitalHuman,
       { relaxConfig: true },
     );
-    if (pair.voice) {
+    if (!job.reuseVoiceFrom && pair.voice) {
       const copiedVoice = copyArtifact(path.join(pair.voice.dir, "voice.wav"), path.join(job.dir, "voice.wav"));
       const copiedTimeline = copyArtifact(path.join(pair.voice.dir, "timeline.json"), path.join(job.dir, "timeline.json"));
       if (copiedVoice && copiedTimeline) {
@@ -982,22 +989,35 @@ export function startJob({
   return job;
 }
 
-function buildEpisodeConfigs(channel, overrideConfig = {}) {
-  const baseConfigs = currentConfigs();
+export function buildEpisodeConfigs(channel, overrideConfig = {}, baseConfigsOverride = null) {
+  const baseConfigs = baseConfigsOverride || currentConfigs();
   const ch = channel || getChannel("default");
+  const isDefaultChannel = !ch || ch.id === "default";
   const vp = ch.voiceProfile || {};
   const tts = deepMerge(baseConfigs.tts, overrideConfig.tts || {});
   tts.provider = PROVIDER_IDS.has(overrideConfig.provider)
     ? overrideConfig.provider
-    : PROVIDER_IDS.has(vp.provider)
-      ? vp.provider
-      : tts.provider || "voicestudio";
+    : isDefaultChannel
+      ? PROVIDER_IDS.has(baseConfigs.tts?.provider)
+        ? baseConfigs.tts.provider
+        : PROVIDER_IDS.has(vp.provider)
+          ? vp.provider
+          : "voicestudio"
+      : PROVIDER_IDS.has(vp.provider)
+        ? vp.provider
+        : tts.provider || "voicestudio";
+
+  const baseUi = baseConfigs.ui || {};
   tts.gapSeconds = Number.isFinite(Number(overrideConfig.gapSeconds))
     ? Number(overrideConfig.gapSeconds)
-    : Number.isFinite(Number(vp.gapSeconds))
-      ? Number(vp.gapSeconds)
-      : tts.gapSeconds ?? 0.26;
-  if (vp.voice && tts.provider !== "edge") {
+    : isDefaultChannel
+      ? Number.isFinite(Number(baseUi.gap))
+        ? Number(baseUi.gap)
+        : Number(tts.gapSeconds ?? vp.gapSeconds ?? 0.26)
+      : Number.isFinite(Number(vp.gapSeconds))
+        ? Number(vp.gapSeconds)
+        : tts.gapSeconds ?? 0.26;
+  if (!isDefaultChannel && vp.voice && tts.provider !== "edge") {
     const absVoice = path.isAbsolute(vp.voice) ? vp.voice : path.join(PIPELINE_ROOT, vp.voice.includes("/") ? vp.voice : path.join("assets", "voice-ref", vp.voice));
     if (fileOk(absVoice, 1024)) {
       const targetCfg = tts[tts.provider] || (tts[tts.provider] = {});
@@ -1006,38 +1026,77 @@ function buildEpisodeConfigs(channel, overrideConfig = {}) {
     }
   }
 
-  const baseUi = baseConfigs.ui || {};
   const chDh = ch.digitalHuman || {};
   const uiOverride = overrideConfig.ui && typeof overrideConfig.ui === "object" ? overrideConfig.ui : {};
   const layout = normalizeLayoutConfig(uiOverride.layout || baseUi.layout || {});
   const digitalHuman = normalizeDigitalHuman(
-    uiOverride.digitalHuman || {
-      ...(baseUi.digitalHuman || {}),
-      enabled: chDh.enabled === true,
-      ...(chDh.reference ? { reference: chDh.reference } : {}),
-      ...(chDh.variant ? { variant: chDh.variant } : {}),
-    },
+    uiOverride.digitalHuman ||
+      (isDefaultChannel
+        ? {
+            ...(baseUi.digitalHuman || {}),
+            ...(baseUi.digitalHuman?.enabled === undefined && chDh.enabled !== undefined
+              ? { enabled: chDh.enabled === true }
+              : {}),
+          }
+        : {
+            ...(baseUi.digitalHuman || {}),
+            enabled: chDh.enabled === true,
+            ...(chDh.reference ? { reference: chDh.reference } : {}),
+            ...(chDh.variant ? { variant: chDh.variant } : {}),
+          }),
     layout,
   );
   if (digitalHuman.enabled) {
     layout.mode = "video";
     if (!digitalHuman.reference && layout.avatar.src) digitalHuman.reference = layout.avatar.src;
+  } else if (!isDefaultChannel && !uiOverride.layout) {
+    if (layout.mode === "video") layout.mode = "none";
+    if (layout.avatar?.src && DH_VIDEO_EXTS.has(path.extname(String(layout.avatar.src)).toLowerCase())) {
+      layout.avatar.src = "";
+    }
   }
-  const styleCandidate = uiOverride.styleId || ch.stylePack || ch.styleId || baseUi.styleId;
+  const styleCandidate = uiOverride.styleId || (isDefaultChannel ? baseUi.styleId || ch.stylePack || ch.styleId : ch.stylePack || ch.styleId || baseUi.styleId);
+  const mastheadCandidate = uiOverride.mastheadMode || (isDefaultChannel ? baseUi.mastheadMode || ch.mastheadMode : ch.mastheadMode || baseUi.mastheadMode);
+  const motionCandidate = uiOverride.motion || (isDefaultChannel ? baseUi.motion || ch.motion : ch.motion || baseUi.motion);
+  const aspectCandidate = uiOverride.aspectRatio || (isDefaultChannel ? baseUi.aspectRatio || ch.aspectRatio : ch.aspectRatio || baseUi.aspectRatio);
+  const orientCandidate = uiOverride.photoOrientation || (isDefaultChannel ? baseUi.photoOrientation || ch.photoOrientation : ch.photoOrientation || baseUi.photoOrientation);
+  const avoidTextPhotos =
+    uiOverride.avoidTextPhotos !== undefined
+      ? Boolean(uiOverride.avoidTextPhotos)
+      : isDefaultChannel
+        ? baseUi.avoidTextPhotos !== undefined
+          ? Boolean(baseUi.avoidTextPhotos)
+          : ch.avoidTextPhotos !== false
+        : ch.avoidTextPhotos !== false;
   const ui = {
     styleId: STYLE_IDS.has(styleCandidate) || getStylePack(styleCandidate) ? styleCandidate : "amber",
-    mastheadMode: MASTHEAD_MODES.has(uiOverride.mastheadMode || ch.mastheadMode) ? (uiOverride.mastheadMode || ch.mastheadMode) : "first",
-    motion: MOTION_IDS.has(uiOverride.motion || ch.motion) ? (uiOverride.motion || ch.motion) : "standard",
-    aspectRatio: ASPECT_RATIO_IDS.has(uiOverride.aspectRatio || ch.aspectRatio) ? (uiOverride.aspectRatio || ch.aspectRatio) : "9:16",
-    photoOrientation: PHOTO_ORIENTATION_IDS.has(uiOverride.photoOrientation || ch.photoOrientation) ? (uiOverride.photoOrientation || ch.photoOrientation) : "match",
-    avoidTextPhotos: uiOverride.avoidTextPhotos !== undefined ? Boolean(uiOverride.avoidTextPhotos) : ch.avoidTextPhotos !== false,
+    mastheadMode: MASTHEAD_MODES.has(mastheadCandidate) ? mastheadCandidate : "first",
+    motion: MOTION_IDS.has(motionCandidate) ? motionCandidate : "standard",
+    aspectRatio: ASPECT_RATIO_IDS.has(aspectCandidate) ? aspectCandidate : "9:16",
+    photoOrientation: PHOTO_ORIENTATION_IDS.has(orientCandidate) ? orientCandidate : "match",
+    avoidTextPhotos,
     asrAlign: uiOverride.asrAlign !== undefined ? Boolean(uiOverride.asrAlign) : baseUi.asrAlign === true,
     layout,
     digitalHuman,
     presetId: typeof baseUi.presetId === "string" ? baseUi.presetId : "",
-    gap: Number.isFinite(Number(uiOverride.gap)) ? Number(uiOverride.gap) : Number(vp.gapSeconds ?? baseUi.gap ?? 0.26),
-    leadIn: Number.isFinite(Number(uiOverride.leadIn)) ? Number(uiOverride.leadIn) : Number(vp.leadIn ?? baseUi.leadIn ?? 0.25),
-    tighten: uiOverride.tighten !== undefined ? Boolean(uiOverride.tighten) : vp.tighten !== false,
+    gap: Number.isFinite(Number(uiOverride.gap))
+      ? Number(uiOverride.gap)
+      : isDefaultChannel
+        ? Number(baseUi.gap ?? vp.gapSeconds ?? 0.26)
+        : Number(vp.gapSeconds ?? baseUi.gap ?? 0.26),
+    leadIn: Number.isFinite(Number(uiOverride.leadIn))
+      ? Number(uiOverride.leadIn)
+      : isDefaultChannel
+        ? Number(baseUi.leadIn ?? vp.leadIn ?? 0.25)
+        : Number(vp.leadIn ?? baseUi.leadIn ?? 0.25),
+    tighten:
+      uiOverride.tighten !== undefined
+        ? Boolean(uiOverride.tighten)
+        : isDefaultChannel
+          ? baseUi.tighten !== undefined
+            ? Boolean(baseUi.tighten)
+            : vp.tighten !== false
+          : vp.tighten !== false,
   };
   return { tts, ui, digitalHuman };
 }

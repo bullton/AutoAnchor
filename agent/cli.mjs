@@ -10,7 +10,7 @@ export function printUsage(stdout = process.stdout) {
 
 命令:
   inspect-context   [--channel <id>] [--episode <id>]
-  create-episode    --channel <id> (--script-file <path> | --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>]
+  create-episode    --channel <id> (--script-file <path> | --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>] [--workspace <dir>] [--no-workspace-sync]
   apply-contracts   --episode <id> [--review <file>] [--plan <file>] [--motion <file>] [--media-review <file>] [--publish <file>] [--qa-action <file>] [--no-preview]
   inspect-media     --episode <id>
   enqueue           --episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]
@@ -18,15 +18,17 @@ export function printUsage(stdout = process.stdout) {
   inspect-qa        --episode <id>
 
 通用参数:
-  --server <url>        指定服务地址（默认 OD_UI_URL 或 http://127.0.0.1:4310）
-  --no-start-server     不自动拉起本地服务
-  --poll <ms>           --wait 轮询间隔毫秒（默认 800）
-  --timeout-min <min>   --wait 超时分钟（默认 120）
+  --server <url>             指定服务地址（默认 OD_UI_URL 或 http://127.0.0.1:4310）
+  --no-start-server          不自动拉起本地服务
+  --poll <ms>                --wait 轮询间隔毫秒（默认 800）
+  --timeout-min <min>        --wait 超时分钟（默认 120）
+  --request-timeout-ms <ms>  单次 HTTP 请求超时毫秒（默认 30000；apply-contracts 含预览时默认 270000）
 `;
   stdout.write(text);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const unescapeCliNewlines = (val) => String(val ?? "").replace(/\\r\\n|\\n/g, "\n");
 
 export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
@@ -48,14 +50,34 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const startServer = !hasFlag("no-start-server");
   const pollMs = Math.max(50, Number(arg("poll", "800")) || 800);
   const timeoutMs = Math.max(10, Number(arg("timeout-min", "120")) || 120) * 60 * 1000;
+  const rawReqTimeout = Number(arg("request-timeout-ms", process.env.OD_CLI_REQUEST_TIMEOUT_MS || ""));
+  const configuredRequestTimeoutMs = Number.isFinite(rawReqTimeout) && rawReqTimeout > 0
+    ? Math.max(100, Math.round(rawReqTimeout))
+    : 0;
   const emit = (payload) => stdout.write(`${JSON.stringify(payload)}\n`);
 
   async function request(pathname, options = {}) {
-    const res = await fetchImpl(`${serverUrl}${pathname}`, {
-      ...options,
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      signal: AbortSignal.timeout(30000),
-    });
+    const { timeoutMs: reqTimeoutOverride, ...fetchOptions } = options;
+    const reqTimeout = reqTimeoutOverride || configuredRequestTimeoutMs || 30000;
+    const method = String(fetchOptions.method || "GET").toUpperCase();
+    const startedAt = Date.now();
+    let res;
+    try {
+      res = await fetchImpl(`${serverUrl}${pathname}`, {
+        ...fetchOptions,
+        headers: { "Content-Type": "application/json", ...(fetchOptions.headers || {}) },
+        signal: AbortSignal.timeout(reqTimeout),
+      });
+    } catch (err) {
+      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+        const limitSec = (reqTimeout / 1000).toFixed(1);
+        throw new Error(
+          `请求超时（${method} ${pathname}，已等待 ${elapsedSec}s / 上限 ${limitSec}s；服务端可能仍在后台执行，可用 queue-status 核验落盘状态）`,
+        );
+      }
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
@@ -116,6 +138,35 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       const channels = chData.channels || boot.channels || [];
       const wantCh = arg("channel", boot.runtime?.defaultChannel || "default");
       const channel = channels.find((c) => c.id === wantCh) || channels[0] || null;
+      const liveUi = boot.config?.ui || null;
+      const effectiveChannel =
+        channel?.id === "default" && liveUi
+          ? {
+              ...channel,
+              styleId: liveUi.styleId || channel.styleId,
+              mastheadMode: liveUi.mastheadMode || channel.mastheadMode,
+              motion: liveUi.motion || channel.motion,
+              aspectRatio: liveUi.aspectRatio || channel.aspectRatio,
+              photoOrientation: liveUi.photoOrientation || channel.photoOrientation,
+              avoidTextPhotos:
+                liveUi.avoidTextPhotos !== undefined ? Boolean(liveUi.avoidTextPhotos) : channel.avoidTextPhotos,
+              voiceProfile: {
+                ...(channel.voiceProfile || {}),
+                ...(boot.config?.provider ? { provider: boot.config.provider } : {}),
+                ...(liveUi.gap !== undefined ? { gapSeconds: liveUi.gap } : {}),
+                ...(liveUi.leadIn !== undefined ? { leadIn: liveUi.leadIn } : {}),
+                ...(liveUi.tighten !== undefined ? { tighten: liveUi.tighten } : {}),
+              },
+              digitalHuman: liveUi.digitalHuman
+                ? {
+                    enabled: liveUi.digitalHuman.enabled === true,
+                    reference: liveUi.digitalHuman.reference || liveUi.layout?.avatar?.src || "",
+                    variant: liveUi.digitalHuman.variant || "closeup",
+                  }
+                : channel.digitalHuman,
+              layout: liveUi.layout || null,
+            }
+          : channel;
       const episodes = epData.episodes || boot.episodes || [];
       const wantEp = arg("episode");
       const episode = wantEp ? await request(`/api/episodes/${encodeURIComponent(wantEp)}`).catch(() => null) : null;
@@ -126,7 +177,9 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       emit({
         ok: true,
         runtime: boot.runtime || { mode: "agent" },
-        channel,
+        channel: effectiveChannel,
+        ...(liveUi ? { effectiveConfig: { provider: boot.config?.provider || "", ui: liveUi } } : {}),
+        ...(boot.promptRules ? { promptRules: boot.promptRules } : {}),
         channels: channels.map((c) => ({ id: c.id, name: c.name, aspectRatio: c.aspectRatio, styleId: c.styleId })),
         voices: (boot.voices || []).map((v) => v.name),
         avatars: (boot.avatars || []).map((a) => ({ name: a.name, kind: a.kind, src: a.src })),
@@ -142,11 +195,23 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       const channelId = arg("channel", "default");
       const episodeId = arg("episode-id");
       const scriptFile = arg("script-file");
-      let script = arg("script");
+      const explicitWorkspace = arg("workspace");
+      let workspaceDir = "";
+      if (!hasFlag("no-workspace-sync") && explicitWorkspace) {
+        workspaceDir = path.isAbsolute(explicitWorkspace) ? explicitWorkspace : path.resolve(cwd, explicitWorkspace);
+      }
+      let script = scriptFile ? "" : unescapeCliNewlines(arg("script"));
       if (!script && scriptFile) {
         const abs = path.isAbsolute(scriptFile) ? scriptFile : path.resolve(cwd, scriptFile);
         if (!fs.existsSync(abs)) throw new Error(`找不到文案文件：${scriptFile}`);
         script = fs.readFileSync(abs, "utf8");
+        if (!hasFlag("no-workspace-sync") && !workspaceDir) {
+          const rootCmp = process.platform === "win32" ? ROOT.toLowerCase() : ROOT;
+          const absCmp = process.platform === "win32" ? abs.toLowerCase() : abs;
+          if (absCmp !== rootCmp && !absCmp.startsWith(`${rootCmp}${path.sep}`)) {
+            workspaceDir = path.dirname(abs);
+          }
+        }
       }
       if (!String(script || "").trim()) throw new Error("请提供 --script-file 或 --script");
 
@@ -155,9 +220,10 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         body: JSON.stringify({
           channelId,
           ...(episodeId ? { episodeId } : {}),
+          ...(workspaceDir ? { workspaceDir } : {}),
           script,
-          title: arg("title"),
-          tagline: arg("tagline"),
+          title: unescapeCliNewlines(arg("title")),
+          tagline: unescapeCliNewlines(arg("tagline")),
         }),
       });
       emit({
@@ -167,6 +233,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         scriptHash: res.scriptHash,
         sentences: res.sentences,
         dir: res.dir,
+        ...(res.workspaceDir ? { workspaceDir: res.workspaceDir } : {}),
       });
       return 0;
     }
@@ -192,9 +259,11 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       }
       if (!count) throw new Error("请至少传入一个契约文件（如 --plan / --motion / --publish）");
 
+      const reqTimeout = configuredRequestTimeoutMs || (body.refreshPreview ? 270000 : 30000);
       const res = await request(`/api/episodes/${encodeURIComponent(episodeId)}/contracts`, {
         method: "POST",
         body: JSON.stringify(body),
+        timeoutMs: reqTimeout,
       });
       emit(res);
       return 0;
@@ -250,8 +319,19 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       const startedAt = Date.now();
       let lastFp = "";
       let item = null;
+      let pollErrors = 0;
       while (Date.now() - startedAt < timeoutMs) {
-        const [qSnap, runSnap] = await Promise.all([request("/api/queue"), request("/api/run")]);
+        let qSnap;
+        let runSnap;
+        try {
+          [qSnap, runSnap] = await Promise.all([request("/api/queue"), request("/api/run")]);
+          pollErrors = 0;
+        } catch (err) {
+          pollErrors += 1;
+          if (pollErrors >= 3) throw err;
+          await sleep(pollMs);
+          continue;
+        }
         item = (qSnap.items || []).find((it) => it.id === itemId) || null;
         const job = runSnap.job && item?.runId && runSnap.job.id === item.runId ? runSnap.job : null;
         if (item) {
@@ -281,6 +361,9 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
               finalVideoPath: qa.finalVideoPath || "",
               contactSheetPath: qa.contactSheetPath || "",
               deliverables: qa.deliverables || [],
+              ...(qa.workspaceDir ? { workspaceDir: qa.workspaceDir } : {}),
+              ...(qa.workspaceDeliverablesDir ? { workspaceDeliverablesDir: qa.workspaceDeliverablesDir } : {}),
+              ...(qa.workspaceDeliverables?.length ? { workspaceDeliverables: qa.workspaceDeliverables } : {}),
             });
             return 0;
           }

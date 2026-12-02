@@ -2,6 +2,75 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { measureLoudnorm } from "./audio-post.mjs";
+import { isSuspiciousPhotoQuery } from "./photo-query.mjs";
+
+const PHOTO_LAYOUTS = new Set(["hero", "band", "number", "closing"]);
+
+export function auditStoryboardPhotos(props) {
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  const photoScenes = [];
+  const warnings = [];
+  const photoCounts = new Map();
+
+  for (const scene of scenes) {
+    if (!scene || typeof scene !== "object") continue;
+    const needsPhoto = PHOTO_LAYOUTS.has(scene.layout);
+    const hasPhotoMeta = Boolean(scene.photo || (scene.photoKey && scene.photoKey !== "topic") || scene.photoQuery);
+    if (!needsPhoto && !hasPhotoMeta) continue;
+
+    const photo = String(scene.photo || "").trim();
+    const photoQuery = String(scene.photoQuery || "").trim();
+    const photoSource = String(scene.photoSource || (scene.materialName ? "material" : "network"));
+    photoScenes.push({
+      sceneId: scene.id || "",
+      role: scene.role || "",
+      variant: scene.variant || "",
+      photo,
+      photoKey: scene.photoKey || "",
+      photoQuery,
+      photoSource,
+    });
+
+    if (needsPhoto && !photo) {
+      warnings.push(`${scene.id || "未知幕"} 缺少配图`);
+    }
+    if (photoSource !== "material" && isSuspiciousPhotoQuery(photoQuery)) {
+      warnings.push(`${scene.id || "未知幕"} 检索词「${photoQuery || "空"}」疑似跑偏或残缺`);
+    }
+    if (photo) {
+      photoCounts.set(photo, (photoCounts.get(photo) || 0) + 1);
+    }
+  }
+
+  if (photoScenes.length >= 3 && photoCounts.size > 0) {
+    let topPhoto = "";
+    let topCount = 0;
+    for (const [photo, count] of photoCounts.entries()) {
+      if (count > topCount) {
+        topPhoto = photo;
+        topCount = count;
+      }
+    }
+    if (topCount >= 2 && topCount / photoScenes.length >= 0.5) {
+      warnings.push(`同张配图（${path.basename(topPhoto)}）在 ${topCount}/${photoScenes.length} 幕重复使用`);
+    }
+  }
+
+  const status = warnings.length ? "warn" : "pass";
+  const detail = warnings.length
+    ? `${warnings.slice(0, 2).join("；")}${warnings.length > 2 ? ` 等 ${warnings.length} 项` : ""}`
+    : `${photoScenes.length} 幕配图与检索词无明显异常（请结合拼图目视确认主题一致）`;
+
+  return {
+    check: { id: "photo-audit", name: "配图覆盖与检索词", status, detail },
+    visualReview: {
+      photoScenes,
+      warnings,
+      needsVisualReview: true,
+      hint: "自动化 QA 仅校验技术指标与检索词，交付前请目视核验 qa-contact-sheet.jpg 确认配图与主题一致",
+    },
+  };
+}
 
 function parseFps(rateText) {
   const clean = String(rateText || "").trim();
@@ -154,6 +223,7 @@ export function evaluateQaReport({
   loudness = null,
   contactSheet = null,
   expectedSpec = null,
+  props = null,
 } = {}) {
   const checks = [];
 
@@ -226,6 +296,14 @@ export function evaluateQaReport({
     detail: sheetOk ? `${path.basename(contactSheet.path)} (${Math.round((contactSheet.size || 0) / 1024)} KB)` : (contactSheet?.error || "未生成拼图"),
   });
 
+  // 6. Storyboard photo coverage & query check (non-blocking warn + visual review hint)
+  let visualReview = null;
+  if (props && Array.isArray(props.scenes)) {
+    const audit = auditStoryboardPhotos(props);
+    checks.push(audit.check);
+    visualReview = audit.visualReview;
+  }
+
   const hasFail = checks.some((c) => c.status === "fail");
   const hasWarn = checks.some((c) => c.status === "warn");
   const status = hasFail ? "fail" : hasWarn ? "warn" : "pass";
@@ -256,6 +334,7 @@ export function evaluateQaReport({
     },
     blackIntervals,
     contactSheet: sheetOk ? path.basename(contactSheet.path) : null,
+    ...(visualReview ? { visualReview } : {}),
     checks,
   };
 }
@@ -270,6 +349,7 @@ export function runVideoQa({
   ffmpegBin = "ffmpeg",
   ffprobeBin = "ffprobe",
   expectedSpec = null,
+  props = null,
   log = console.log,
 } = {}) {
   const probe = probeMedia(ffprobeBin, videoPath);
@@ -286,6 +366,7 @@ export function runVideoQa({
     loudness,
     contactSheet,
     expectedSpec,
+    props,
   });
 
   if (reportPath) {

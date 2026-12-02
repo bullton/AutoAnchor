@@ -78,6 +78,7 @@ export function resolveAvatar(src, { root, avatarDir, outputDir } = {}) {
 
 export function normalizeMultilineTitle(raw, maxChars = 40, maxLines = 3) {
   const lines = String(raw ?? "")
+    .replace(/\\r\\n|\\n/g, "\n")
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((s) => s.trim())

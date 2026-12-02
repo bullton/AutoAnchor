@@ -19,6 +19,8 @@ import { listMaterials } from "../services/media.mjs";
 import {
   applyMotion,
   autoMotionAction,
+  episodeMotionState,
+  episodeStoryboardPayload,
   importPlan,
   lockMotion,
   motionState,
@@ -41,6 +43,17 @@ import { computeRunPlan } from "../services/runner.mjs";
 export async function handlePlanRoutes(req, res, { pathname, url }) {
   if (pathname === "/api/storyboard" && req.method === "GET") {
     const { tts, ui } = currentConfigs();
+    const episodeId = url.searchParams.get("episode") || "";
+    const channelId = url.searchParams.get("channel") || "";
+    if (episodeId) {
+      const epPayload = episodeStoryboardPayload(episodeId, channelId);
+      if (!epPayload) {
+        sendJson(res, 404, { error: `剧集不存在：${episodeId}` });
+        return true;
+      }
+      sendJson(res, 200, { ...epPayload, runPlan: computeRunPlan(tts, ui) });
+      return true;
+    }
     const status = storyboardStatus();
     const props = readJson(PROPS_FILE, null);
     const series = status.stale ? loadSeries(status.currentHash) : syncAutoSeriesFromGeneratedMeta(status.currentHash);
@@ -144,6 +157,17 @@ export async function handlePlanRoutes(req, res, { pathname, url }) {
   }
 
   if (pathname === "/api/motion" && req.method === "GET") {
+    const episodeId = url.searchParams.get("episode") || "";
+    const channelId = url.searchParams.get("channel") || "";
+    if (episodeId) {
+      const epMotion = episodeMotionState(episodeId, channelId);
+      if (!epMotion) {
+        sendJson(res, 404, { error: `剧集不存在：${episodeId}` });
+        return true;
+      }
+      sendJson(res, 200, epMotion);
+      return true;
+    }
     sendJson(res, 200, motionState());
     return true;
   }

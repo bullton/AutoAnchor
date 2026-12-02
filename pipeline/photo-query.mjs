@@ -36,8 +36,33 @@ const AUDIENCE_EN_RE =
 const MODEL_CODE_RE =
   /(?:[\u4e00-\u9fff]{1,3}[-–—]\d+[A-Za-z0-9.\-]*|[\u4e00-\u9fff]{1,2}\d+[A-Za-z][A-Za-z0-9\-]*|[\u4e00-\u9fff]{2}\d{3,4}|[A-Za-z]{1,12}[-–—]?\d+[A-Za-z0-9.\-]*|[A-Za-z]{2,12}-[A-Za-z0-9]+)/g;
 
+const CN_MISSION_RE =
+  /(?:神舟|嫦娥|天宫|天问|长征|北斗|墨子|悟空|夸父|鹊桥|玉兔|祝融|蛟龙|奋斗者|辽宁|山东|福建|雪龙|复兴|和谐)[零一二三四五六七八九十百千万两\d]{1,4}(?:号|舰|系列)?/g;
+
 const DOMAIN_COMPOUNDS_RE =
-  /(?:美股|港股|A股|道指|纳指|非农|降息|加息|芯片股|科技股|半导体|人工智能|新能源|算力|国债|原油|黄金|汇率|关税|战机|航展|航母|火箭|高铁|无人机|电动车)/g;
+  /(?:美股|港股|A股|道指|纳指|非农|降息|加息|芯片股|科技股|半导体|人工智能|新能源|算力|国债|原油|黄金|汇率|关税|战机|航展|航母|火箭|高铁|无人机|电动车|神舟飞船|返回舱|空间站|着陆场|航天员|欢迎仪式|运载火箭|航天器|发射场)/g;
+
+const CN_NUMERAL_ONLY_RE =
+  /^[零一二三四五六七八九十百千万亿两]+(?:号|年|月|日|天|次|个|名|人|位|项|条|步|级|代|批|组|架|艘|枚)?$/;
+
+const CN_NUMERAL_BARE_RE = /^[零一二三四五六七八九十百千万亿两]+(?:号|个|条|项)?$/;
+
+function cleanText(text) {
+  return String(text || "")
+    .replace(/\\r\\n|\\n/g, " ")
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isGoodKeyword(word, extraSet = new Set()) {
+  const clean = String(word || "").trim();
+  if (!clean || clean.length < 2) return false;
+  if (FILLER_CN.has(clean) || AUDIENCE_CTA_CN.has(clean) || extraSet.has(clean)) return false;
+  if (CN_NUMERAL_ONLY_RE.test(clean)) return false;
+  if (/^[第]?\d+[届次轮场个条项]$/.test(clean) || /^第[一二三四五六七八九十百]+[届次轮场个条项]?$/.test(clean)) return false;
+  return true;
+}
 
 function pushUnique(out, token) {
   const clean = String(token || "").trim();
@@ -60,15 +85,21 @@ function segmentText(text) {
 }
 
 /**
- * 从中文文本提取适合搜图的具象关键词（保留型号代号，剔除口水词与观众互动引导词）。
+ * 从中文文本提取适合搜图的具象关键词（保留型号代号与航天/工程任务名，剔除口水词与纯数字序词）。
  */
 export function extractChineseKeywords(text, { max = 3, extraStop = [] } = {}) {
-  const source = String(text || "").replace(/\r?\n/g, " ").trim();
+  const source = cleanText(text);
   if (!source) return [];
   const extraSet = new Set(extraStop.map((item) => String(item || "").trim()).filter(Boolean));
 
+  const missionMatches = [];
+  let stripped = source.replace(CN_MISSION_RE, (hit) => {
+    missionMatches.push(hit);
+    return " ";
+  });
+
   const compoundMatches = [];
-  let stripped = source.replace(DOMAIN_COMPOUNDS_RE, (hit) => {
+  stripped = stripped.replace(DOMAIN_COMPOUNDS_RE, (hit) => {
     compoundMatches.push(hit);
     return " ";
   });
@@ -85,15 +116,13 @@ export function extractChineseKeywords(text, { max = 3, extraStop = [] } = {}) {
   const cjkTokens = [];
   for (const part of segmentText(stripped)) {
     const clean = part.replace(/[^\u3400-\u9fff]/g, "");
-    if (!clean || clean.length < 2) continue;
-    if (FILLER_CN.has(clean) || AUDIENCE_CTA_CN.has(clean) || extraSet.has(clean)) continue;
-    if (/^[第]?\d+[届次轮场个条项]$/.test(clean) || /^第[一二三四五六七八九十百]+[届次轮场个条项]?$/.test(clean)) continue;
+    if (!isGoodKeyword(clean, extraSet)) continue;
     cjkTokens.push(clean);
   }
 
-  // 兼具专有领域复合词、中文主题词与型号代号（预留配额给型号代号与复合实体，避免被口水词挤出）
+  // 兼具任务专名、领域复合词、中文主题词与型号代号（预留配额给型号代号与复合实体，避免被口水词挤出）
   const limit = Math.max(1, max);
-  const priorityEntities = [...compoundMatches];
+  const priorityEntities = [...missionMatches, ...compoundMatches];
   const codeQuota = codeMatches.length ? Math.min(codeMatches.length, Math.max(1, Math.floor(limit / 2))) : 0;
   const cjkQuota = Math.max(1, limit - codeQuota);
   const merged = [];
@@ -138,7 +167,7 @@ export function extractThemeKeywords({ seriesTitle = "", seriesTagline = "", sce
 }
 
 export function isOffTopicAudienceQuery(query, themeTerms = []) {
-  const q = String(query || "").trim();
+  const q = cleanText(query);
   if (!q) return true;
   const lower = q.toLowerCase();
   const hasThemeHit = themeTerms.some((term) => term && lower.includes(String(term).toLowerCase()));
@@ -147,6 +176,21 @@ export function isOffTopicAudienceQuery(query, themeTerms = []) {
   // 中文分词全部落在观众/引导词里也判定为跑偏
   const tokens = segmentText(q).map((s) => s.trim()).filter((s) => s.length >= 2);
   if (tokens.length && tokens.every((tok) => AUDIENCE_CTA_CN.has(tok) || FILLER_CN.has(tok))) return true;
+  return false;
+}
+
+export function isSuspiciousPhotoQuery(query, themeTerms = []) {
+  const clean = cleanText(query);
+  if (!clean) return true;
+  if (isOffTopicAudienceQuery(clean, themeTerms)) return true;
+  const parts = clean.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return true;
+  if (parts.every((p) => /^\d+$/.test(p) || CN_NUMERAL_ONLY_RE.test(p) || FILLER_CN.has(p) || AUDIENCE_CTA_CN.has(p))) {
+    return true;
+  }
+  if (parts.some((p) => CN_NUMERAL_BARE_RE.test(p)) && !CN_MISSION_RE.test(clean)) {
+    return true;
+  }
   return false;
 }
 
@@ -215,28 +259,50 @@ function makeSlugPhotoKey(query, fallbackIdx = 0) {
  * - 末幕必须回扣主题；
  * - 跳过已绑定自定义素材的幕。
  */
-export function refineScenePhotoQueries(scenes, { seriesTitle = "", seriesTagline = "" } = {}) {
+export function refineScenePhotoQueries(
+  scenes,
+  { seriesTitle = "", seriesTagline = "", preserveExplicit = false } = {},
+) {
   if (!Array.isArray(scenes) || !scenes.length) return scenes;
   const themeTerms = extractThemeKeywords({ seriesTitle, seriesTagline, scenes });
+  const validThemeTerms = themeTerms.filter((term) => term && !CN_NUMERAL_ONLY_RE.test(term));
   const total = scenes.length;
 
   for (let i = 0; i < total; i += 1) {
     const scene = scenes[i];
     if (!scene || scene.photoSource === "material") continue;
 
-    const currentQuery = String(scene.photoQuery || "").trim();
+    const currentQuery = cleanText(scene.photoQuery || "");
+    if (currentQuery !== scene.photoQuery && currentQuery) {
+      scene.photoQuery = currentQuery;
+    }
+    const isExplicit = Boolean(preserveExplicit || scene._explicitPhotoQuery);
+    const hasChinese = HAS_CJK.test(currentQuery);
+    const suspicious = isSuspiciousPhotoQuery(currentQuery, validThemeTerms);
+    if (isExplicit && hasChinese && !suspicious) {
+      if (!scene.photoKey || scene.photoKey === "topic") {
+        scene.photoKey = makeSlugPhotoKey(currentQuery || scene.title, i);
+      }
+      if (scene.wikiTitle && AUDIENCE_EN_RE.test(scene.wikiTitle)) {
+        scene.wikiTitle = "";
+      }
+      continue;
+    }
+
     const isFirst = i === 0 || scene.role === "hook";
     const isLast = (total > 1 && i === total - 1) || scene.role === "closing";
-    const needsChinese = !currentQuery || !HAS_CJK.test(currentQuery);
-    const offTopic = isOffTopicAudienceQuery(currentQuery, themeTerms);
+    const needsChinese = !currentQuery || !hasChinese;
+    const offTopic = suspicious;
     const firstMissingTheme =
+      !isExplicit &&
       isFirst &&
-      themeTerms.length > 0 &&
-      !themeTerms.some((term) => currentQuery.toLowerCase().includes(term.toLowerCase()));
+      validThemeTerms.length > 0 &&
+      !validThemeTerms.some((term) => currentQuery.toLowerCase().includes(term.toLowerCase()));
     const lastMissingTheme =
+      !isExplicit &&
       isLast &&
-      themeTerms.length > 0 &&
-      !themeTerms.some((term) => currentQuery.toLowerCase().includes(term.toLowerCase()));
+      validThemeTerms.length > 0 &&
+      !validThemeTerms.some((term) => currentQuery.toLowerCase().includes(term.toLowerCase()));
 
     if (needsChinese || offTopic || firstMissingTheme || lastMissingTheme || !scene.photoKey || scene.photoKey === "topic") {
       const nextQuery = buildSceneChineseQuery(scene, {
@@ -244,7 +310,7 @@ export function refineScenePhotoQueries(scenes, { seriesTitle = "", seriesTaglin
         seriesTagline,
         index: i,
         total,
-        themeTerms,
+        themeTerms: validThemeTerms.length ? validThemeTerms : themeTerms,
       });
       if (nextQuery && (needsChinese || offTopic || firstMissingTheme || lastMissingTheme)) {
         scene.photoQuery = nextQuery;

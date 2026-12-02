@@ -19,11 +19,21 @@ if (!fs.existsSync(videoPath)) {
 }
 
 let expectedSpec = null;
+let propsData = null;
 try {
-  if (fs.existsSync(files.slidesTimed)) {
-    const props = JSON.parse(fs.readFileSync(files.slidesTimed, "utf8"));
-    if (props?.meta?.width && props?.meta?.height) {
-      expectedSpec = { width: Number(props.meta.width), height: Number(props.meta.height) };
+  const explicitProps = arg("props");
+  const candidateProps = explicitProps
+    ? path.resolve(explicitProps)
+    : path.join(path.dirname(videoPath), "props.json");
+  const propsFile = fs.existsSync(candidateProps)
+    ? candidateProps
+    : videoPath === path.resolve(files.finalVideo) && fs.existsSync(files.slidesTimed)
+      ? files.slidesTimed
+      : "";
+  if (propsFile) {
+    propsData = JSON.parse(fs.readFileSync(propsFile, "utf8"));
+    if (propsData?.meta?.width && propsData?.meta?.height) {
+      expectedSpec = { width: Number(propsData.meta.width), height: Number(propsData.meta.height) };
     }
   }
 } catch {}
@@ -35,6 +45,7 @@ const report = runVideoQa({
   ffmpegBin: paths.ffmpeg || "ffmpeg",
   ffprobeBin: paths.ffprobe || "ffprobe",
   expectedSpec,
+  props: propsData,
 });
 
 for (const check of report.checks) {

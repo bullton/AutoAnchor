@@ -37,7 +37,7 @@ import {
   writeJson,
 } from "../context.mjs";
 import { defaultQueue } from "../services/queue.mjs";
-import { currentConfigs } from "../services/config-env.mjs";
+import { buildEpisodeConfigs } from "../services/runner.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,19 +58,12 @@ function probeImageDimensions(file) {
 async function runEpisodePreviewScripts(detail) {
   const { episode, paths: epPaths } = detail;
   const channel = getChannel(episode.channelId) || getChannel("default");
-  const { ui } = currentConfigs();
-  const scopedUi = {
-    ...ui,
-    styleId: channel?.stylePack || channel?.styleId || ui.styleId || "amber",
-    aspectRatio: channel?.aspectRatio || ui.aspectRatio || "9:16",
-    photoOrientation: channel?.photoOrientation || ui.photoOrientation || "match",
-    avoidTextPhotos: channel?.avoidTextPhotos ?? ui.avoidTextPhotos !== false,
-    mastheadMode: channel?.mastheadMode || ui.mastheadMode || "first",
-    motion: channel?.motion || ui.motion || "standard",
-  };
+  const { ui: scopedUi } = buildEpisodeConfigs(channel);
   fs.mkdirSync(epPaths.artifactsDir, { recursive: true });
   writeJson(path.join(epPaths.artifactsDir, "ui.json"), scopedUi);
-  if (ui?.layout) writeJson(path.join(epPaths.artifactsDir, "layout.json"), { version: 2, ...ui.layout });
+  if (scopedUi?.layout) {
+    writeJson(path.join(epPaths.artifactsDir, "layout.json"), { version: 2, ...scopedUi.layout });
+  }
 
   const env = {
     ...process.env,
@@ -93,7 +86,7 @@ async function runEpisodePreviewScripts(detail) {
     cwd: PIPELINE_ROOT,
     env,
     windowsHide: true,
-    timeout: 90000,
+    timeout: 150000,
   });
   const props = readJson(path.join(epPaths.artifactsDir, "props.json"), null);
   return {
@@ -222,6 +215,7 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
         script: body.script || "",
         title: body.title || body.seriesTitle || "",
         tagline: body.tagline || body.seriesTagline || "",
+        workspaceDir: body.workspaceDir || "",
       });
       broadcast("episode", created.episode);
       sendJson(res, 201, {
@@ -231,6 +225,7 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
         scriptHash: created.episode.scriptHash,
         sentences: created.sentences,
         dir: created.paths.root,
+        ...(created.episode.workspaceDir ? { workspaceDir: created.episode.workspaceDir } : {}),
         episode: created.episode,
       });
     } catch (err) {
@@ -414,6 +409,11 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
         ? `/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}/final.mp4`
         : "",
       deliverables: detail.deliverables.map((name) => path.join(detail.paths.deliverablesDir, name)),
+      workspaceDir: detail.workspaceDir || "",
+      workspaceDeliverablesDir: detail.workspaceDeliverablesDir || "",
+      workspaceDeliverables: (detail.workspaceDeliverables || []).map((name) =>
+        path.join(detail.workspaceDeliverablesDir, name),
+      ),
       review: detail.review,
     });
     return true;

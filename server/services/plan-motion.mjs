@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { readVideoSpec, resolveVideoSpec } from "../../pipeline/config.mjs";
+import { getEpisode } from "../../pipeline/episodes.mjs";
 import { PHOTO_EXTS, alignEmphasisCues, normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
 import { resolvePropsStyle } from "../../pipeline/style-packs.mjs";
 import {
@@ -714,18 +715,10 @@ export async function importPlan(raw, apply = true) {
   };
 }
 
-export function sceneList() {
-  const props = readJson(PROPS_FILE, null);
-  const config = motionLib.readMotion();
+function buildSceneList(props, config, { overrides = {}, sceneLayouts = { layouts: {} } } = {}) {
   const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
-  const savedOverrides = readJson(PHOTO_OVERRIDE_FILE, null);
-  const overrides =
-    savedOverrides?.scriptHash && savedOverrides.scriptHash === props?.meta?.scriptHash && savedOverrides.scenes && typeof savedOverrides.scenes === "object"
-      ? savedOverrides.scenes
-      : {};
-  const sceneLayouts = readSceneLayouts(props?.meta?.scriptHash || "");
   return scenes.map((scene, index) => {
-    const recipe = motionLib.resolveMotionForScene(config, index);
+    const recipe = motionLib.resolveMotionForScene(config, index, scene?.id);
     const override = overrides[scene.id] || null;
     const savedLayout = sceneLayouts.layouts[sceneLayoutKey(scene)];
     return {
@@ -763,6 +756,98 @@ export function sceneList() {
       locked: Boolean(config.locks?.[String(index)]),
     };
   });
+}
+
+export function sceneList() {
+  const props = readJson(PROPS_FILE, null);
+  const config = motionLib.readMotion();
+  const savedOverrides = readJson(PHOTO_OVERRIDE_FILE, null);
+  const overrides =
+    savedOverrides?.scriptHash && savedOverrides.scriptHash === props?.meta?.scriptHash && savedOverrides.scenes && typeof savedOverrides.scenes === "object"
+      ? savedOverrides.scenes
+      : {};
+  const sceneLayouts = readSceneLayouts(props?.meta?.scriptHash || "");
+  return buildSceneList(props, config, { overrides, sceneLayouts });
+}
+
+function episodeStoryboardStatus(detail, props, slidesPayload) {
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  const hash = String(detail?.episode?.scriptHash || "");
+  const metaHash = String(props?.meta?.scriptHash || "");
+  const slidesHash = String(slidesPayload?.meta?.scriptHash || "");
+  const sceneIds = scenes.map((scene) => String(scene.id || ""));
+  const empty = scenes.length === 0;
+  const stale = empty || (Boolean(metaHash) && Boolean(hash) && metaHash !== hash);
+  return {
+    stale,
+    empty,
+    planner: String(slidesPayload?.meta?.planner || props?.meta?.planner || "heuristic"),
+    aiFallbackReason: String(slidesPayload?.meta?.aiFallbackReason || props?.meta?.aiFallbackReason || ""),
+    reason: empty ? "no-storyboard" : stale ? "script-changed" : "ok",
+    currentHash: hash,
+    propsHash: metaHash || null,
+    slidesHash: slidesHash || null,
+    sceneIds,
+    sceneIdsChanged: false,
+    planStale: false,
+    materialsStale: false,
+    propsMaterialsHash: props?.meta?.materialsHash || null,
+    materialsHash: materialsHash(),
+  };
+}
+
+export function episodeMotionState(episodeId, channelId = "") {
+  const detail = getEpisode(episodeId, { channelId });
+  if (!detail) return null;
+  const props = readJson(path.join(detail.paths.artifactsDir, "props.json"), null);
+  const slidesPayload = readJson(path.join(detail.paths.artifactsDir, "slides.json"), null);
+  const config = motionLib.readMotion({ episodeDir: detail.paths.root, scriptHash: detail.episode.scriptHash });
+  const status = episodeStoryboardStatus(detail, props, slidesPayload);
+  const epLayout = readJson(path.join(detail.paths.artifactsDir, "layout.json"), null) || readJson(LAYOUT_CONFIG, {});
+  return {
+    episodeId: detail.episode.id,
+    channelId: detail.episode.channelId,
+    config,
+    scenes: buildSceneList(props, config),
+    presets: motionLib.PRESET_RECIPES,
+    storyboard: status,
+    planStale: false,
+    meta: {
+      seriesTitle: props?.meta?.seriesTitle || detail.series?.title || "",
+      seriesTagline: props?.meta?.seriesTagline || detail.series?.tagline || "",
+    },
+    layout: normalizeLayoutConfig(epLayout),
+    templates: readLayoutTemplates(),
+  };
+}
+
+export function episodeStoryboardPayload(episodeId, channelId = "") {
+  const detail = getEpisode(episodeId, { channelId });
+  if (!detail) return null;
+  const props = readJson(path.join(detail.paths.artifactsDir, "props.json"), null);
+  const slidesPayload = readJson(path.join(detail.paths.artifactsDir, "slides.json"), null);
+  const config = motionLib.readMotion({ episodeDir: detail.paths.root, scriptHash: detail.episode.scriptHash });
+  const status = episodeStoryboardStatus(detail, props, slidesPayload);
+  const series = {
+    title: detail.series?.title || props?.meta?.seriesTitle || "",
+    tagline: detail.series?.tagline || props?.meta?.seriesTagline || "",
+    scriptHash: detail.episode.scriptHash,
+    autoTitle: detail.series?.autoTitle !== false,
+    autoTagline: detail.series?.autoTagline !== false,
+  };
+  return {
+    ...status,
+    episodeId: detail.episode.id,
+    channelId: detail.episode.channelId,
+    prep: { state: "idle", stage: "", error: "", motionError: "", logs: [], pending: false },
+    series,
+    meta: {
+      seriesTitle: props?.meta?.seriesTitle || series.title || "",
+      seriesTagline: props?.meta?.seriesTagline || series.tagline || "",
+    },
+    scenes: buildSceneList(props, config),
+    materials: listMaterials(),
+  };
 }
 
 export function updateSceneDirector(body = {}) {

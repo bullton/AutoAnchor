@@ -5,9 +5,12 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export const ROOT = path.resolve(HERE, "..");
-export const PRIVATE_FILE = process.env.OD_PRIVATE_CONFIG
-  ? path.resolve(process.env.OD_PRIVATE_CONFIG)
-  : path.join(ROOT, "config", "private.json");
+export function privateFilePath() {
+  return process.env.OD_PRIVATE_CONFIG
+    ? path.resolve(process.env.OD_PRIVATE_CONFIG)
+    : path.join(ROOT, "config", "private.json");
+}
+export const PRIVATE_FILE = privateFilePath();
 export const PRIVATE_EXAMPLE = path.join(ROOT, "config", "private.example.json");
 
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -75,7 +78,7 @@ const EMPTY = {
 
 export function readPrivate() {
   try {
-    const raw = JSON.parse(fs.readFileSync(PRIVATE_FILE, "utf8").replace(/^\uFEFF/, ""));
+    const raw = JSON.parse(fs.readFileSync(privateFilePath(), "utf8").replace(/^\uFEFF/, ""));
     return deepMerge(EMPTY, raw);
   } catch {
     return {
@@ -110,9 +113,10 @@ export function runtimeState(priv = readPrivate()) {
 }
 
 export function writePrivate(patch = {}) {
+  const file = privateFilePath();
   const merged = deepMerge(readPrivate(), patch);
-  fs.mkdirSync(path.dirname(PRIVATE_FILE), { recursive: true });
-  fs.writeFileSync(PRIVATE_FILE, JSON.stringify(merged, null, 2), "utf8");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(merged, null, 2), "utf8");
   return merged;
 }
 
@@ -198,7 +202,7 @@ export function mergeTtsConfig(base = readTtsBase(), priv = readPrivate()) {
 
 export function privateAi() {
   try {
-    const raw = JSON.parse(fs.readFileSync(PRIVATE_FILE, "utf8").replace(/^\uFEFF/, ""));
+    const raw = JSON.parse(fs.readFileSync(privateFilePath(), "utf8").replace(/^\uFEFF/, ""));
     if (!raw?.ai || typeof raw.ai !== "object" || !Object.keys(raw.ai).length) return null;
     return deepMerge(EMPTY.ai, raw.ai);
   } catch {
@@ -216,7 +220,8 @@ export function maskedPrivate() {
 }
 
 export function setupState() {
-  const exists = fs.existsSync(PRIVATE_FILE);
+  const file = privateFilePath();
+  const exists = fs.existsSync(file);
   const priv = readPrivate();
   const runtime = runtimeState(priv);
   const p = privatePaths(priv);
@@ -232,7 +237,7 @@ export function setupState() {
       ? { key: "ai", label: "AI 分镜", ok: true, text: "Agent 驱动模式（无需项目内 AI Key）" }
       : { key: "ai", label: "AI 分镜", ok: Boolean(priv.ai?.enabled && (priv.ai?.apiKey || process.env[priv.ai?.keyEnv || ""])), text: priv.ai?.enabled ? `${priv.ai.model || "已配置"}` : "未启用（可跳过）" };
   const checks = [
-    { key: "private", label: "私有化配置", ok: exists, text: exists ? PRIVATE_FILE : "尚未创建" },
+    { key: "private", label: "私有化配置", ok: exists, text: exists ? file : "尚未创建" },
     { key: "python", label: "Python", ok: Boolean(p.python && fs.existsSync(p.python)), text: p.python || "未填写" },
     { key: "ffmpeg", label: "FFmpeg", ok: Boolean(p.ffmpeg), text: p.ffmpeg || "未填写" },
     { key: "voiceSample", label: "样本声音", ok: voiceOk, text: builtinVoice ? "使用引擎内置音色" : voiceOk ? path.basename(voiceFile) : "未上传（请使用自己的声音）" },
@@ -245,7 +250,7 @@ export function setupState() {
     exists,
     source: priv.source || "manual",
     runtime,
-    privateFile: PRIVATE_FILE,
+    privateFile: file,
     paths: p,
     tts,
     kaggle: {

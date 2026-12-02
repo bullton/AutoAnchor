@@ -159,12 +159,35 @@ function listArtifactFiles(artifactsDir) {
     .sort();
 }
 
+function normalizeWorkspaceDir(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  const resolved = path.resolve(text);
+  const rootCmp = process.platform === "win32" ? ROOT.toLowerCase() : ROOT;
+  const resolvedCmp = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  if (resolvedCmp === rootCmp || resolvedCmp.startsWith(`${rootCmp}${path.sep}`)) {
+    throw new Error(`外部工作区目录不能位于程序根目录内：${resolved}`);
+  }
+  return resolved;
+}
+
+export function workspaceDeliverablesInfo(episode) {
+  const ws = String(episode?.workspaceDir || "").trim();
+  if (!ws) return { dir: "", files: [] };
+  const dir = path.join(ws, "deliverables");
+  const files = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((name) => !name.startsWith(".")).sort()
+    : [];
+  return { dir, files };
+}
+
 export function createEpisode({
   channelId = "default",
   episodeId = "",
   script = "",
   title = "",
   tagline = "",
+  workspaceDir = "",
   dir = "",
   channelsDir = "",
 } = {}) {
@@ -200,6 +223,7 @@ export function createEpisode({
   const scriptHash = hashScriptText(cleanScript);
   const cleanTitle = normalizeMultilineTitle(title || "", 40, 3);
   const cleanTagline = normalizeMultilineTitle(tagline || "", 80, 3);
+  const cleanWorkspaceDir = normalizeWorkspaceDir(workspaceDir);
   const now = new Date().toISOString();
 
   fs.writeFileSync(p.scriptFile, `${cleanScript}\n`, "utf8");
@@ -218,6 +242,7 @@ export function createEpisode({
     channelId: cleanChannel,
     title: cleanTitle || sentences[0].text.slice(0, 28),
     tagline: cleanTagline,
+    ...(cleanWorkspaceDir ? { workspaceDir: cleanWorkspaceDir } : {}),
     status: "draft",
     scriptHash,
     sentenceCount: sentences.length,
@@ -290,6 +315,7 @@ export function getEpisode(episodeId, { channelId = "", dir = "" } = {}) {
   const deliverables = fs.existsSync(p.deliverablesDir)
     ? fs.readdirSync(p.deliverablesDir).filter((name) => !name.startsWith(".")).sort()
     : [];
+  const wsInfo = workspaceDeliverablesInfo(episode);
   return {
     episode,
     paths: p,
@@ -301,6 +327,9 @@ export function getEpisode(episodeId, { channelId = "", dir = "" } = {}) {
     contractSummary: summarizeContracts(p.contractsDir),
     artifacts: listArtifactFiles(p.artifactsDir),
     deliverables,
+    workspaceDir: episode.workspaceDir || "",
+    workspaceDeliverablesDir: wsInfo.dir,
+    workspaceDeliverables: wsInfo.files,
   };
 }
 
@@ -352,6 +381,11 @@ export function updateEpisode(episodeId, patch = {}, { channelId = "", dir = "" 
   if (patch.activeRunId !== undefined) next.activeRunId = patch.activeRunId || null;
   if (patch.latestRunId !== undefined) next.latestRunId = patch.latestRunId || null;
   if (patch.error !== undefined) next.error = String(patch.error || "");
+  if (patch.workspaceDir !== undefined) {
+    const cleanWs = normalizeWorkspaceDir(patch.workspaceDir);
+    if (cleanWs) next.workspaceDir = cleanWs;
+    else delete next.workspaceDir;
+  }
   if (patch.contractTimestamps && typeof patch.contractTimestamps === "object") {
     next.contractTimestamps = { ...(current.contractTimestamps || {}), ...patch.contractTimestamps };
   }
@@ -427,6 +461,21 @@ export function syncEpisodeDeliverables(episodeId, { channelId = "", dir = "" } 
   if (fs.existsSync(publishSrc)) {
     fs.copyFileSync(publishSrc, path.join(p.deliverablesDir, "publish.json"));
     copied.push("publish.json");
+  }
+  const episode = readJsonSafe(p.episodeJson, null);
+  if (episode?.workspaceDir && copied.length) {
+    try {
+      const wsDelivDir = path.join(normalizeWorkspaceDir(episode.workspaceDir), "deliverables");
+      fs.mkdirSync(wsDelivDir, { recursive: true });
+      for (const name of copied) {
+        const src = path.join(p.deliverablesDir, name);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(wsDelivDir, name));
+        }
+      }
+    } catch (err) {
+      console.warn(`[episodes] 同步外部工作区交付产物失败：${err?.message || err}`);
+    }
   }
   return copied;
 }

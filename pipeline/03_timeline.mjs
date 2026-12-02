@@ -325,7 +325,11 @@ function prepareLayout() {
   fs.mkdirSync(avatarOut, { recursive: true });
   const name = path.basename(found);
   fs.copyFileSync(found, path.join(avatarOut, name));
-  const label = digital ? "动画+数字人（Kaggle 生成）" : layout.mode === "video" ? "动画+数字人" : "动画+静态头像";
+  const label = digital
+    ? "动画+AI数字人（口型同步）"
+    : layout.mode === "video"
+      ? "动画+参考视频循环小窗（未开启AI口型生成）"
+      : "动画+静态头像";
   const aspect = Number(digital?.aspect) > 0 ? Number(digital.aspect) : layout.avatar.aspect;
   console.log(
     `[03] 布局：${label} · ${name} · 占比 ${Math.round(layout.avatar.width * 100)}% ` +

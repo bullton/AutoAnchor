@@ -903,7 +903,10 @@ if (paths.episodeDir) {
           const scene = scenes.find((s) => s.id === ov.sceneId);
           if (!scene) continue;
           if (ov.photoKey) scene.photoKey = ov.photoKey;
-          if (ov.newQuery) scene.photoQuery = ov.newQuery;
+          if (ov.newQuery) {
+            scene.photoQuery = ov.newQuery;
+            scene._explicitPhotoQuery = true;
+          }
           if (ov.localPath) {
             scene.localPhotoPath = ov.localPath;
             scene.photoSource = "material";
@@ -914,8 +917,13 @@ if (paths.episodeDir) {
   }
 }
 
-refineScenePhotoQueries(scenes, { seriesTitle: series.title, seriesTagline: series.tagline });
+refineScenePhotoQueries(scenes, {
+  seriesTitle: series.title,
+  seriesTagline: series.tagline,
+  preserveExplicit: planSource === "external",
+});
 for (const scene of scenes) {
+  delete scene._explicitPhotoQuery;
   if (scene.photoSource === "material") continue;
   const override = photoOverrides[scene.id];
   if (override?.source === "network" && override.network?.photoKey) continue;

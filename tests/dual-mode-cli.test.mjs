@@ -236,10 +236,45 @@ test("agent/cli.mjs completes dual-mode Agent SOP across 3 isolated episodes wit
       assert.equal(applied.previewRefreshed, true);
       assert.equal(applied.scenesCount, 4);
 
+      if (i === 1) {
+        const reapplyRes = await execCli(server, [
+          "apply-contracts",
+          "--episode",
+          `ep-cli-${i}`,
+          "--plan",
+          planFile,
+          "--motion",
+          motionFile,
+          "--publish",
+          publishFile,
+          "--no-preview",
+          "--server",
+          serverUrl,
+          "--no-start-server",
+        ]);
+        assert.equal(reapplyRes.status, 0, reapplyRes.stdout);
+        assert.equal(JSON.parse(reapplyRes.stdout.trim()).ok, true);
+      }
+
       const mediaRes = await execCli(server, ["inspect-media", "--episode", `ep-cli-${i}`, "--server", serverUrl, "--no-start-server"]);
       assert.equal(mediaRes.status, 0, mediaRes.stdout);
       const media = JSON.parse(mediaRes.stdout.trim());
       assert.equal(media.scenes.length, 4);
+
+      if (i === 1) {
+        const fetchFn = createServerFetch(server);
+        const sbRes = await fetchFn(`${serverUrl}/api/storyboard?episode=ep-cli-1`);
+        assert.equal(sbRes.status, 200);
+        const sbData = await sbRes.json();
+        assert.equal(sbData.episodeId, "ep-cli-1");
+        assert.equal(sbData.scenes.length, 4);
+        assert.equal(sbData.scenes[0].title, "第1期开场");
+        const moRes = await fetchFn(`${serverUrl}/api/motion?episode=ep-cli-1`);
+        assert.equal(moRes.status, 200);
+        const moData = await moRes.json();
+        assert.equal(moData.episodeId, "ep-cli-1");
+        assert.equal(moData.scenes[0].motion?.id, "r1");
+      }
 
       const enqRes = await execCli(server, [
         "enqueue",
@@ -295,4 +330,132 @@ test("agent/cli.mjs completes dual-mode Agent SOP across 3 isolated episodes wit
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("agent/cli.mjs apply-contracts uses extended timeout and emits actionable timeout diagnostics", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-cli-timeout-"));
+  const planFile = path.join(tmp, "plan.json");
+  fs.writeFileSync(
+    planFile,
+    JSON.stringify({
+      scenes: [{ sentences: [1], role: "hook", variant: "hero-backdrop", title: "测试" }],
+    }),
+    "utf8",
+  );
+
+  try {
+    let sawSignal = null;
+    let out = "";
+    const stdout = { write: (chunk) => { out += String(chunk); } };
+    const slowFetch = (urlStr, options = {}) =>
+      new Promise((resolve, reject) => {
+        const pathname = new URL(urlStr).pathname;
+        if (pathname === "/api/runtime") {
+          resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return { mode: "agent" };
+            },
+          });
+          return;
+        }
+        sawSignal = options.signal;
+        if (options.signal?.aborted) {
+          reject(options.signal.reason || Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+          return;
+        }
+        options.signal?.addEventListener(
+          "abort",
+          () => {
+            reject(options.signal.reason || Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+          },
+          { once: true },
+        );
+      });
+
+    const code = await runCli(
+      [
+        "apply-contracts",
+        "--episode",
+        "ep-slow-1",
+        "--plan",
+        planFile,
+        "--request-timeout-ms",
+        "120",
+        "--server",
+        "http://127.0.0.1:4310",
+        "--no-start-server",
+      ],
+      { fetchImpl: slowFetch, stdout, cwd: ROOT },
+    );
+
+    assert.equal(code, 1);
+    assert.ok(sawSignal, "Expected AbortSignal to be passed to fetch");
+    const errObj = JSON.parse(out.trim());
+    assert.equal(errObj.event, "error");
+    assert.match(errObj.error, /POST \/api\/episodes\/ep-slow-1\/contracts/);
+    assert.match(errObj.error, /queue-status/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildEpisodeConfigs follows live WebUI for default channel and isolates custom channels", async () => {
+  const { buildEpisodeConfigs } = await import("../server/services/runner.mjs");
+  const baseConfigs = {
+    tts: { provider: "cosyvoice" },
+    ui: {
+      styleId: "tech",
+      mastheadMode: "pin-title",
+      motion: "strong",
+      aspectRatio: "9:16",
+      layout: { mode: "video", avatar: { src: "assets/avatar/old-ref.mp4", width: 0.26 } },
+      digitalHuman: { enabled: true, reference: "assets/avatar/old-ref.mp4", variant: "closeup" },
+    },
+  };
+
+  const defaultRes = buildEpisodeConfigs(
+    {
+      id: "default",
+      styleId: "amber",
+      mastheadMode: "first",
+      digitalHuman: { enabled: false, reference: "", variant: "closeup" },
+      voiceProfile: { provider: "voicestudio" },
+    },
+    {},
+    baseConfigs,
+  );
+  assert.equal(defaultRes.tts.provider, "cosyvoice");
+  assert.equal(defaultRes.ui.styleId, "tech");
+  assert.equal(defaultRes.ui.mastheadMode, "pin-title");
+  assert.equal(defaultRes.digitalHuman.enabled, true);
+  assert.equal(defaultRes.ui.layout.mode, "video");
+  assert.equal(defaultRes.ui.layout.avatar.src, "assets/avatar/old-ref.mp4");
+
+  const customDisabledRes = buildEpisodeConfigs(
+    {
+      id: "pure-text",
+      styleId: "paper",
+      mastheadMode: "first",
+      digitalHuman: { enabled: false, reference: "", variant: "closeup" },
+      voiceProfile: { provider: "edge" },
+    },
+    {},
+    baseConfigs,
+  );
+  assert.equal(customDisabledRes.tts.provider, "edge");
+  assert.equal(customDisabledRes.ui.styleId, "paper");
+  assert.equal(customDisabledRes.ui.mastheadMode, "first");
+  assert.equal(customDisabledRes.digitalHuman.enabled, false);
+  assert.equal(customDisabledRes.ui.layout.mode, "none");
+  assert.equal(customDisabledRes.ui.layout.avatar.src, "");
+
+  const enabledRes = buildEpisodeConfigs(
+    { id: "dh", digitalHuman: { enabled: true, reference: "assets/avatar/new-ref.mp4", variant: "closeup" }, voiceProfile: { provider: "edge" } },
+    {},
+    baseConfigs,
+  );
+  assert.equal(enabledRes.digitalHuman.enabled, true);
+  assert.equal(enabledRes.ui.layout.mode, "video");
 });

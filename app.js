@@ -2369,7 +2369,8 @@ async function refreshRenderSummary() {
 
 async function refreshMotionPanel() {
   try {
-    const motion = await api("/api/motion");
+    const epQuery = state.activeEpisodeId ? `?episode=${encodeURIComponent(state.activeEpisodeId)}` : "";
+    const motion = await api(`/api/motion${epQuery}`);
     if (!motion) return;
     state.motion = motion;
     const max = Math.max(0, (motion.scenes?.length || 1) - 1);
@@ -3058,7 +3059,8 @@ function renderStoryboardStatus() {
 
 async function refreshStoryboardMeta() {
   try {
-    const [data, motion] = await Promise.all([api("/api/storyboard"), api("/api/motion")]);
+    const epQuery = state.activeEpisodeId ? `?episode=${encodeURIComponent(state.activeEpisodeId)}` : "";
+    const [data, motion] = await Promise.all([api(`/api/storyboard${epQuery}`), api(`/api/motion${epQuery}`)]);
     state.prep = data.prep || state.prep;
     state.runPlan = data.runPlan || null;
     if (motion) {
@@ -5379,6 +5381,14 @@ function connectEvents() {
   es.addEventListener("state", (event) => {
     const job = JSON.parse(event.data);
     state.runActive = job?.status === "running";
+    if (job?.episodeId && job.status === "running" && state.activeEpisodeId !== job.episodeId) {
+      void selectEpisode(job.episodeId);
+    }
+    const stage1Done = Array.isArray(job?.stages) && job.stages.some((st) => st.id === 1 && st.status === "done");
+    if (stage1Done && job?.id && state._storyboardSyncedRunId !== job.id) {
+      state._storyboardSyncedRunId = job.id;
+      void refreshStoryboardMeta();
+    }
     if (state.follow && job) {
       if (state.logsRunId !== job.id) {
         state.logs = [];
@@ -5428,6 +5438,7 @@ function connectEvents() {
     renderEpisodeArchive();
     if (state.activeEpisodeId === ep.id) {
       void refreshActiveEpisodeDetail(ep.id);
+      void refreshStoryboardMeta();
     }
   });
 }
@@ -6684,7 +6695,11 @@ function renderWorkspaceBar() {
   if (chSelect) {
     const list = state.channels?.length ? state.channels : [{ id: "default", name: "默认口播频道" }];
     chSelect.innerHTML = list
-      .map((ch) => `<option value="${esc(ch.id)}">${esc(ch.name)} (${esc(ch.aspectRatio || "9:16")})</option>`)
+      .map((ch) =>
+        ch.id === "default"
+          ? `<option value="${esc(ch.id)}">${esc(ch.name)}（跟随当前界面）</option>`
+          : `<option value="${esc(ch.id)}">${esc(ch.name)} (${esc(ch.aspectRatio || "9:16")})</option>`,
+      )
       .join("");
     chSelect.value = state.activeChannelId || "default";
   }
@@ -6919,6 +6934,8 @@ function openChannelModal() {
     $("#chProvider").value = ch.voiceProfile?.provider || "voicestudio";
     $("#chVoice").value = ch.voiceProfile?.voice || "";
     $("#chDhEnabled").value = ch.digitalHuman?.enabled ? "true" : "false";
+    if ($("#chDhVariant")) $("#chDhVariant").value = ch.digitalHuman?.variant || "closeup";
+    if ($("#chDhReference")) $("#chDhReference").value = ch.digitalHuman?.reference || "";
     $("#chPromptStoryboard").value = ch.promptRules?.storyboard || "";
     $("#channelDeleteBtn").disabled = ch.id === "default";
   }
@@ -6952,6 +6969,8 @@ async function saveChannelFromModal() {
         },
         digitalHuman: {
           enabled: $("#chDhEnabled").value === "true",
+          variant: $("#chDhVariant")?.value || "closeup",
+          reference: ($("#chDhReference")?.value || "").trim(),
         },
         promptRules: {
           storyboard: $("#chPromptStoryboard").value.trim(),
@@ -6991,6 +7010,7 @@ async function selectEpisode(episodeId) {
     state.activeEpisode = null;
     renderRuntimeMode();
     renderReviewAndPublish();
+    await refreshStoryboardMeta();
     return;
   }
   try {
@@ -6998,6 +7018,7 @@ async function selectEpisode(episodeId) {
     state.activeEpisode = detail;
     if (detail.script) {
       state.script = detail.script;
+      state.savedScript = detail.script;
       $("#scriptInput").value = detail.script;
       renderScriptStats();
     }
@@ -7012,6 +7033,7 @@ async function selectEpisode(episodeId) {
     }
     renderRuntimeMode();
     renderReviewAndPublish();
+    await refreshStoryboardMeta();
     if (detail.episode?.hasFinalVideo) {
       const video = $("#resultVideo");
       const src = U(`/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}/final.mp4`);
@@ -7320,6 +7342,9 @@ async function init() {
       resetRunUI();
     }
     updateRunButtons();
+    if (data.active?.running && data.active?.episodeId) {
+      void selectEpisode(data.active.episodeId);
+    }
     if (!new URLSearchParams(location.search).has("noevents")) connectEvents();
   } catch (err) {
     state.online = false;

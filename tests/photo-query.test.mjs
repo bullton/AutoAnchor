@@ -8,6 +8,7 @@ import {
   buildSceneChineseQuery,
   extractChineseKeywords,
   isOffTopicAudienceQuery,
+  isSuspiciousPhotoQuery,
   refineScenePhotoQueries,
 } from "../pipeline/photo-query.mjs";
 
@@ -130,4 +131,69 @@ test("extractChineseKeywords preserves US stock financial terms and filters temp
   );
   assert.ok(kw2.some((w) => /标普|道指|纳指/.test(w)), `Expected index keywords in ${JSON.stringify(kw2)}`);
   assert.equal(kw2.some((w) => /经历|一周|本周|创下|最大/.test(w)), false, `Unexpected filler in ${JSON.stringify(kw2)}`);
+});
+
+test("extractChineseKeywords keeps Chinese numbered missions like 神舟二十三号 and drops bare numerals", () => {
+  const kw = extractChineseKeywords("神舟二十三号\\n平安回家", { max: 3 });
+  assert.ok(kw.includes("神舟二十三号"), `Expected 神舟二十三号 in ${JSON.stringify(kw)}`);
+  assert.equal(kw.includes("二十"), false, `Bare numeral 二十 leaked in ${JSON.stringify(kw)}`);
+  assert.equal(isSuspiciousPhotoQuery("二十 平安 回家"), true);
+  assert.equal(isSuspiciousPhotoQuery("神舟飞船 返回舱 着陆"), false);
+});
+
+test("refineScenePhotoQueries preserves explicit external queries and produces mission-anchored fallback", () => {
+  const externalScenes = [
+    {
+      id: "sc01",
+      role: "hook",
+      title: "神舟二十三号返回",
+      lines: ["今天是个好日子，神舟二十三号平安回家了。"],
+      photoKey: "shenzhou-landing",
+      photoQuery: "神舟飞船 返回舱 着陆",
+      photoSource: "network",
+    },
+    {
+      id: "sc06",
+      role: "closing",
+      title: "致敬中国航天",
+      lines: ["为中国航天点赞，欢迎英雄回家！"],
+      photoKey: "astronaut-welcome",
+      photoQuery: "航天员 欢迎仪式 中国",
+      photoSource: "network",
+    },
+  ];
+  refineScenePhotoQueries(externalScenes, {
+    seriesTitle: "神舟二十三号\n平安回家",
+    preserveExplicit: true,
+  });
+  assert.equal(externalScenes[0].photoQuery, "神舟飞船 返回舱 着陆");
+  assert.equal(externalScenes[1].photoQuery, "航天员 欢迎仪式 中国");
+
+  const heuristicScenes = [
+    {
+      id: "sc01",
+      role: "hook",
+      title: "好日子来了",
+      lines: ["神舟二十三号平安回家了"],
+      photoKey: "topic",
+      photoQuery: "",
+      photoSource: "network",
+    },
+    {
+      id: "sc06",
+      role: "closing",
+      title: "英雄回家",
+      lines: ["神舟二十三号英雄凯旋"],
+      photoKey: "topic",
+      photoQuery: "",
+      photoSource: "network",
+    },
+  ];
+  refineScenePhotoQueries(heuristicScenes, {
+    seriesTitle: "神舟二十三号\\n平安回家",
+    preserveExplicit: false,
+  });
+  assert.match(heuristicScenes[0].photoQuery, /神舟二十三号/);
+  assert.doesNotMatch(heuristicScenes[0].photoQuery, /^二十\b/);
+  assert.match(heuristicScenes[1].photoQuery, /神舟二十三号/);
 });

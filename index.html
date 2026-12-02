@@ -48,7 +48,7 @@
       <button class="btn tiny ghost" id="channelManageBtn" type="button">编辑频道</button>
       <button class="btn tiny ghost" id="episodeApplyChannelBtn" type="button" title="把当前频道模板套用到界面参数">套用模板</button>
     </div>
-    <div class="ws-group">
+    <div class="ws-group ws-group-episode">
       <label class="ws-label" for="episodeSelect">当前剧集</label>
       <select id="episodeSelect" aria-label="选择剧集工作区">
         <option value="">全局工作区（兼容）</option>
@@ -1103,12 +1103,19 @@
           </select>
         </label>
         <label class="field"><span>参考音色文件名</span><input id="chVoice" type="text" placeholder="例如 my-voice.wav（相对 assets/voice-ref）" /></label>
-        <label class="field"><span>数字人默认模式</span>
+        <label class="field"><span>AI 数字人（Kaggle 口型同步）</span>
           <select id="chDhEnabled">
-            <option value="false">关闭</option>
-            <option value="true">开启</option>
+            <option value="false">关闭（纯图文，不叠人物视频）</option>
+            <option value="true">开启（调用 Kaggle 对口型生成）</option>
           </select>
         </label>
+        <label class="field"><span>数字人景别</span>
+          <select id="chDhVariant">
+            <option value="closeup">closeup（特写）</option>
+            <option value="fullbody">fullbody（全身）</option>
+          </select>
+        </label>
+        <label class="field wide"><span>数字人参考视频文件名</span><input id="chDhReference" type="text" placeholder="可选，例如 ref.mp4（相对 assets/avatar）" /></label>
         <label class="field wide"><span>分镜 Prompt 规范</span><textarea id="chPromptStoryboard" rows="2" placeholder="可选，附加到该频道分镜约束"></textarea></label>
       </div>
       <footer class="reset-foot">

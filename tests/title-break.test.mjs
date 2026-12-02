@@ -95,6 +95,7 @@ test("fitTitleBlock prevents horizontal and vertical overflow for long and mixed
 test("normalizeMultilineTitle and resolveSeriesTitle keep explicit multiline strings intact", () => {
   const title = normalizeMultilineTitle("  终端运维自动化  \r\n  一年省下多少人力成本  ", 40, 3);
   assert.equal(title, "终端运维自动化\n一年省下多少人力成本");
+  assert.equal(normalizeMultilineTitle("神舟二十三号\\n平安回家", 40, 3), "神舟二十三号\n平安回家");
   assert.equal(
     resolveSeriesTitle({ seriesTitle: title }, [{ title: "终端运维自动化全解析" }]),
     "终端运维自动化\n一年省下多少人力成本",

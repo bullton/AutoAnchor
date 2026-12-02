@@ -143,3 +143,51 @@ test("server QA endpoint returns 404 for nonexistent run", async () => {
   const res = await dispatch(server, "GET", "/api/runs/no-such-run-qa/qa");
   assert.equal(res.status, 404);
 });
+
+test("evaluateQaReport photo-audit flags suspicious queries and duplicate photos and includes visualReview hint", () => {
+  const baseArgs = {
+    videoPath: "final.mp4",
+    probe: {
+      duration: 12.0,
+      sizeBytes: 204800,
+      video: { codec: "h264", width: 1080, height: 1920, fps: 30, duration: 12.0 },
+      audio: { codec: "aac", duration: 11.98 },
+    },
+    blackIntervals: [],
+    loudness: { input_i: "-16.0", input_tp: "-1.5" },
+    contactSheet: { ok: true, path: "qa-contact-sheet.jpg", size: 20480 },
+    expectedSpec: { width: 1080, height: 1920 },
+  };
+
+  const warned = evaluateQaReport({
+    ...baseArgs,
+    props: {
+      scenes: [
+        { id: "sc01", layout: "hero", photo: "photos/a.jpg", photoKey: "a", photoQuery: "二十 平安 回家" },
+        { id: "sc02", layout: "band", photo: "photos/a.jpg", photoKey: "a", photoQuery: "空间站 返回舱" },
+        { id: "sc03", layout: "closing", photo: "", photoKey: "topic", photoQuery: "航天员 欢迎仪式" },
+      ],
+    },
+  });
+  assert.equal(warned.status, "warn");
+  const auditWarn = warned.checks.find((c) => c.id === "photo-audit");
+  assert.equal(auditWarn?.status, "warn");
+  assert.match(auditWarn?.detail || "", /疑似跑偏|缺少配图|重复使用/);
+  assert.equal(warned.visualReview?.needsVisualReview, true);
+  assert.ok(warned.visualReview?.warnings.length >= 2);
+
+  const clean = evaluateQaReport({
+    ...baseArgs,
+    props: {
+      scenes: [
+        { id: "sc01", layout: "hero", photo: "photos/a.jpg", photoKey: "a", photoQuery: "神舟飞船 返回舱 着陆" },
+        { id: "sc02", layout: "band", photo: "photos/b.jpg", photoKey: "b", photoQuery: "东风着陆场 搜救队员" },
+        { id: "sc03", layout: "closing", photo: "photos/c.jpg", photoKey: "c", photoQuery: "航天员 欢迎仪式 中国" },
+      ],
+    },
+  });
+  assert.equal(clean.status, "pass");
+  assert.equal(clean.checks.find((c) => c.id === "photo-audit")?.status, "pass");
+  assert.equal(clean.visualReview?.needsVisualReview, true);
+  assert.equal(clean.visualReview?.photoScenes.length, 3);
+});

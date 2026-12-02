@@ -119,20 +119,36 @@ test("episodes: create, list, update, review workflow, and deliverables packagin
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-episodes-"));
   const chDir = path.join(tmp, "channels");
   const epDir = path.join(tmp, "episodes");
+  const extWs = path.join(tmp, "external-ws");
   try {
     saveChannel({ id: "finance", name: "财经频道" }, { dir: chDir });
+    assert.throws(
+      () =>
+        createEpisode({
+          channelId: "finance",
+          episodeId: "ep-bad-ws",
+          script: "测试禁止将根目录设成外部工作区。",
+          workspaceDir: path.join(ROOT, "output"),
+          dir: epDir,
+          channelsDir: chDir,
+        }),
+      /不能位于程序根目录内/,
+    );
     const created = createEpisode(
       {
         channelId: "finance",
         episodeId: "ep-test-01",
         script: "第一句开场白。\n第二句核心数据增长30%。\n第三句总结行动。",
-        title: "财经测试标题",
+        title: "财经测试标题\\n第二行",
         tagline: "一句话副标题",
+        workspaceDir: extWs,
         dir: epDir,
         channelsDir: chDir,
       },
     );
     assert.equal(created.episode.id, "ep-test-01");
+    assert.equal(created.episode.title, "财经测试标题\n第二行");
+    assert.equal(created.episode.workspaceDir, extWs);
     assert.equal(created.episode.channelId, "finance");
     assert.equal(created.episode.status, "draft");
     assert.equal(created.sentences.length, 3);
@@ -152,6 +168,9 @@ test("episodes: create, list, update, review workflow, and deliverables packagin
 
     const copied = syncEpisodeDeliverables("ep-test-01", { dir: epDir });
     assert.deepEqual(copied, ["final.mp4", "subtitles.srt", "qa-report.json", "publish.json"]);
+    for (const fileName of copied) {
+      assert.ok(fs.existsSync(path.join(extWs, "deliverables", fileName)), `Expected mirrored ${fileName}`);
+    }
 
     // Reject moves back to planned, approve moves to ready
     const rejected = saveEpisodeReview(
