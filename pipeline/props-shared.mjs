@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { alignTextSpanToWords } from "./asr.mjs";
 
@@ -11,8 +12,26 @@ const normForMatch = (s) => String(s || "").replace(/[\s，,。！？!?；;：:�
 
 export function resolvePhoto(
   key,
-  { photoDir, photoOut, manifest = null, onCredit = null, onMissing = null } = {},
+  { photoDir, photoOut, root = "", localPath = "", manifest = null, onCredit = null, onMissing = null } = {},
 ) {
+  if (localPath && root) {
+    const cleanRel = String(localPath).trim();
+    if (cleanRel && !path.isAbsolute(cleanRel) && !cleanRel.includes("..")) {
+      const rootAbs = path.resolve(root);
+      const candidate = path.resolve(rootAbs, cleanRel);
+      const rel = path.relative(rootAbs, candidate);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel) && fs.existsSync(candidate)) {
+        const ext = path.extname(candidate).toLowerCase();
+        if (PHOTO_EXTS.includes(ext)) {
+          fs.mkdirSync(photoOut, { recursive: true });
+          const digest = crypto.createHash("sha1").update(cleanRel).digest("hex").slice(0, 8);
+          const name = `local-${digest}${ext}`;
+          fs.copyFileSync(candidate, path.join(photoOut, name));
+          return `photos/${name}`;
+        }
+      }
+    }
+  }
   if (!key || key === "topic") return null;
   for (const ext of PHOTO_EXTS) {
     const src = path.join(photoDir, `${key}${ext}`);

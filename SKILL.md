@@ -51,29 +51,38 @@ SKILL.md          本文件
    返回 `{ episodeId, channelId, scriptHash, sentences, dir, workspaceDir }`，其中 `sentences` 为编号句列表（`s01`, `s02`, ...）。当 `--script-file` 位于外部工作区目录时会自动记录 `workspaceDir`（也可显式传 `--workspace <dir>` 或 `--no-workspace-sync`），成片完成后除写入 `episodes/<channel>/<episodeId>/deliverables/` 外，还会自动镜像同步一份到 `<workspaceDir>/deliverables/`。
 
 3. **宿主 Agent 推理生成 6 大认知契约（绑定同一 `scriptHash`）**：
-   在外部工作区直接生成以下 JSON 文件（均经 `pipeline/contracts.mjs` 统一校验）：
-   - **CP1 `script.review.v1`**（可选）：口播Hook评分、敏感词/多音字提示与清洗建议。
-   - **CP2 `storyboard.plan.v1`**（核心）：分镜方案，严格遵循 [pipeline/prompts/director.v1.md](file:///d:/oral-video-studio/pipeline/prompts/director.v1.md) 与 `pipeline/plan.mjs`（10 幕角色 × 24 构图变体，连续覆盖全部分句，第 1 幕 `hook`、末幕 `closing`，相邻变体不重复）。
-   - **CP3 `motion.plan.v1`**（核心）：逐幕动效方案（`theme`, `summary`, `recipes`, `assignments`），写入后自动跳过项目内置 LLM 请求。
-   - **CP4 `media.review.v1`**（可选）：看图复核后对特定幕的换词/指定路径修补。
-   - **CP5 `publish.pack.v1`**（推荐）：小红书 / 视频号 / 抖音三平台标题、正文、标签与置顶评论。
-   - **CP6 `qa.action.v1`**（可选）：QA 异常诊断与定向修补指令。
+   在外部工作区直接生成以下 JSON 文件（均经 `pipeline/contracts.mjs` 统一校验；其中 **CP2 / CP3 / CP4 / CP5 当前阶段直接驱动出片，CP1 / CP6 已完成校验与持久化并预留给后续阶段自动消费**）：
+   - **CP1 `script.review.v1`**（可选 · 预留消费）：口播Hook评分、敏感词/多音字提示与清洗建议。
+   - **CP2 `storyboard.plan.v1`**（核心 · 已生效）：分镜方案，严格遵循 [pipeline/prompts/director.v1.md](file:///d:/oral-video-studio/pipeline/prompts/director.v1.md) 与 `pipeline/plan.mjs`（10 幕角色 × 24 构图变体，连续覆盖全部分句，第 1 幕 `hook`、末幕 `closing`，相邻变体不重复）。
+   - **CP3 `motion.plan.v1`**（核心 · 已生效）：逐幕动效方案（`theme`, `summary`, `recipes`, `assignments`），写入后自动跳过项目内置 LLM 请求。
+   - **CP4 `media.review.v1`**（可选 · 已生效）：看图复核后对特定幕的换词（`replace`/`reject` 自动穿透旧图缓存）或指定本地图修补。
+   - **CP5 `publish.pack.v1`**（推荐 · 已生效）：小红书 / 视频号 / 抖音三平台标题、正文、标签与置顶评论。
+   - **CP6 `qa.action.v1`**（可选 · 预留消费）：QA 异常诊断与定向修补指令。
 
-4. **校验落盘并入队直出**：
+4. **校验落盘并生成预览**：
    ```powershell
    node <STUDIO_ROOT>\agent\cli.mjs apply-contracts --episode <episodeId> --plan .\plan.json --motion .\motion.json --publish .\publish.json
+   ```
+   - `apply-contracts` 会自动校验契约、落盘至 `episodes/<channel>/<episodeId>/contracts/` 并立即抓图刷新 `artifacts/props.json` 预览稿。
+
+5. **审图前置（渲染前拦截跑题/错人/带字图）**：
+   ```powershell
+   node <STUDIO_ROOT>\agent\cli.mjs inspect-media --episode <episodeId>
+   ```
+   多模态核验返回的每幕 `photoPath`：若存在跑题、水印或人物不符，直接在外部工作区生成 `media.review.json`（`action: "replace"` / `"reject"`）并执行一次 `apply-contracts --episode <episodeId> --media-review .\media.review.json`，系统会自动穿透旧缓存重新抓图，无需等整片渲染完成才返工。
+
+6. **入队确定性出片**：
+   ```powershell
    node <STUDIO_ROOT>\agent\cli.mjs enqueue --episode <episodeId> --wait
    ```
-   - `apply-contracts` 会自动校验契约、落盘至 `episodes/<channel>/<episodeId>/contracts/` 并立即刷新 WebUI 可见的 `artifacts/props.json` 预览稿。
    - `enqueue --wait` 将剧集投入持久化 FIFO 批量队列并逐行输出 NDJSON 进度事件直至完成（仅调试分镜时可加 `--stop-at preview` 暂停在预览阶段）。
-   - 如需多期连发，可连续执行 `create-episode` → `apply-contracts` → `enqueue`（不传 `--wait`），最后通过 `queue-status` 统一巡检。
+   - 如需多期连发，可对多集分别完成步骤 2–5 后依次执行 `enqueue`（不传 `--wait`），最后通过 `queue-status` 统一巡检。
 
-5. **自动验收与审片闭环**：
+7. **自动验收与审片消警闭环**：
    ```powershell
-   node agent/cli.mjs inspect-media --episode <episodeId>
-   node agent/cli.mjs inspect-qa --episode <episodeId>
+   node <STUDIO_ROOT>\agent\cli.mjs inspect-qa --episode <episodeId>
    ```
-   核验 `qa-report.json`、`qa-contact-sheet.jpg` 与 `deliverables/` 交付清单。若用户在 WebUI 提交了 `review.json` 打回意见，下次对话只需执行 `inspect-context` 读取 `pendingReviews`，局部修订对应契约后重新 `apply-contracts` + `enqueue` 即可。
+   核验 `qa-report.json`（含 `first-frame` 与 `photo-audit`）、`cover-frame0.jpg`（第 0 帧封面图）、`qa-contact-sheet.jpg` 与 `deliverables/` 交付清单。若用户在 WebUI 提交了 `review.json` 打回意见，下次对话只需执行 `inspect-context` 读取 `pendingReviews`，局部修订对应契约后重新 `apply-contracts` + `enqueue`（重新出片完成后自动将旧 `review.json` 标记 `resolved: true`，也可显式调用 `resolve-review`）。
 
 ### `agent/cli.mjs` 子命令速查
 
@@ -85,7 +94,8 @@ SKILL.md          本文件
 | `inspect-media` | `--episode <id>` 返回每幕配图路径、尺寸与来源元数据 |
 | `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |
 | `queue-status` | `[--episode <id>]` 查询队列排队与单集进度 |
-| `inspect-qa` | `--episode <id>` 读取 QA 报告、关键帧拼图路径、成片路径与审片状态 |
+| `inspect-qa` | `--episode <id>` 读取 QA 报告、首帧封面图、关键帧拼图、成片路径与审片状态 |
+| `resolve-review` | `--episode <id> [--note <str>]` 显式标记待处理审片意见已解决并消警 |
 
 ## 安装与环境配置
 

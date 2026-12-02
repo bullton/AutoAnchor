@@ -19,6 +19,7 @@ import {
 import { prepState } from "../services/plan-motion.mjs";
 import { defaultQueue } from "../services/queue.mjs";
 import { killTree, listRuns } from "../services/runner.mjs";
+import { resolveRunDir } from "./static.mjs";
 
 export async function handleRunRoutes(req, res, { pathname }) {
   if (pathname === "/api/instance/status" && req.method === "GET") {
@@ -227,10 +228,10 @@ export async function handleRunRoutes(req, res, { pathname }) {
     return true;
   }
 
-  const runMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9-]+)$/);
+  const runMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9_-]+)$/);
   if (runMatch && req.method === "GET") {
-    const dir = path.join(RUNS_DIR, runMatch[1]);
-    const job = readJson(path.join(dir, "job.json"), null);
+    const dir = resolveRunDir(runMatch[1]);
+    const job = dir ? readJson(path.join(dir, "job.json"), null) : null;
     if (!job) {
       sendJson(res, 404, { error: "任务不存在" });
       return true;
@@ -246,8 +247,8 @@ export async function handleRunRoutes(req, res, { pathname }) {
       sendJson(res, 409, { error: "任务运行中，无法删除" });
       return true;
     }
-    const dir = path.join(RUNS_DIR, runMatch[1]);
-    if (!fs.existsSync(dir)) {
+    const dir = resolveRunDir(runMatch[1]);
+    if (!dir || !fs.existsSync(dir)) {
       sendJson(res, 404, { error: "任务不存在" });
       return true;
     }
@@ -257,10 +258,11 @@ export async function handleRunRoutes(req, res, { pathname }) {
     return true;
   }
 
-  const logMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9-]+)\/log$/);
+  const logMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9_-]+)\/log$/);
   if (logMatch && req.method === "GET") {
-    const file = path.join(RUNS_DIR, logMatch[1], "run.log");
-    if (!fileOk(file)) {
+    const dir = resolveRunDir(logMatch[1]);
+    const file = dir ? path.join(dir, "run.log") : "";
+    if (!file || !fileOk(file)) {
       sendJson(res, 404, { error: "日志不存在" });
       return true;
     }
@@ -268,10 +270,10 @@ export async function handleRunRoutes(req, res, { pathname }) {
     return true;
   }
 
-  const revealMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9-]+)\/reveal$/);
+  const revealMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9_-]+)\/reveal$/);
   if (revealMatch && req.method === "POST") {
-    const dir = path.join(RUNS_DIR, revealMatch[1]);
-    if (!fs.existsSync(dir)) {
+    const dir = resolveRunDir(revealMatch[1]);
+    if (!dir || !fs.existsSync(dir)) {
       sendJson(res, 404, { error: "任务不存在" });
       return true;
     }
@@ -280,10 +282,11 @@ export async function handleRunRoutes(req, res, { pathname }) {
     return true;
   }
 
-  const qaMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9-]+)\/qa$/);
+  const qaMatch = pathname.match(/^\/api\/runs\/([A-Za-z0-9_-]+)\/qa$/);
   if (qaMatch && req.method === "GET") {
-    const file = path.join(RUNS_DIR, qaMatch[1], "qa-report.json");
-    const report = readJson(file, null);
+    const dir = resolveRunDir(qaMatch[1]);
+    const file = dir ? path.join(dir, "qa-report.json") : "";
+    const report = file ? readJson(file, null) : null;
     if (!report) {
       sendJson(res, 404, { error: "质检报告不存在" });
       return true;
@@ -293,9 +296,9 @@ export async function handleRunRoutes(req, res, { pathname }) {
   }
 
   if (qaMatch && req.method === "POST") {
-    const dir = path.join(RUNS_DIR, qaMatch[1]);
-    const videoPath = path.join(dir, "final.mp4");
-    if (!fileOk(videoPath, 1024)) {
+    const dir = resolveRunDir(qaMatch[1]);
+    const videoPath = dir ? path.join(dir, "final.mp4") : "";
+    if (!videoPath || !fileOk(videoPath, 1024)) {
       sendJson(res, 404, { error: "成片不存在，无法质检" });
       return true;
     }

@@ -15,8 +15,12 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
   const layout = useLayout();
   const { width, height } = useVideoConfig();
   const cm = canvasMetrics(width, height);
+  const centered = look.titleAlign === "center";
+  const rightReserve = centered ? 0 : 28;
+  const barWidth = look.rule === "hairline" ? 3 : 6;
+  const leadGap = centered ? 16 : 22;
   const mastheadInnerW = width - cm.side * 2;
-  const mastheadTextW = Math.max(240, mastheadInnerW - 36);
+  const mastheadTextW = Math.max(240, mastheadInnerW - (centered ? 0 : barWidth + leadGap) - rightReserve);
   const m = layout.masthead;
   const tb = layout.titleBar;
   const mastheadScale = clampNum(m?.scale, 0.5, 1.8, 1);
@@ -35,7 +39,7 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
     maxHeight: cm.mastheadMaxHeight,
     maxSize: cm.mastheadMaxSize,
     minSize: cm.mastheadMinSize,
-    hardMinSize: 28,
+    hardMinSize: 32,
     lineHeight: 1.06,
     letterSpacing: look.titleTracking,
     maxLines: 3,
@@ -43,10 +47,8 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
     maxUnitsPerLine: cm.isLandscape ? 18 : 11,
   });
   const lines = fit.lines;
-  const size = Math.max(24, Math.round(fit.size * mastheadScale));
+  const size = Math.max(28, Math.round(fit.size * mastheadScale));
   const barHeight = Math.round(size * 1.06 * lines.length + (lines.length > 1 ? 6 : 0));
-  const centered = look.titleAlign === "center";
-  const barWidth = look.rule === "hairline" ? 3 : 6;
 
   const tagFit = seriesTagline
     ? fitTitleBlock(seriesTagline, {
@@ -81,16 +83,14 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
           style={{
             position: "absolute",
             right: cm.side,
-            top: cm.mastheadTop + mastheadOffsetY + Math.round(74 * Math.max(0.65, cm.scaleY)),
-            fontFamily: look.displayFont,
-            fontSize: 34,
-            fontWeight: 700,
-            color: palette.accent,
+            top: cm.mastheadTop + mastheadOffsetY + 8,
+            width: 16,
+            height: 22,
+            borderTop: `2.5px solid ${palette.accent}`,
+            borderRight: `2.5px solid ${palette.accent}`,
             opacity: 0.9,
           }}
-        >
-          &#93;
-        </div>
+        />
       );
     return <div style={{ ...base, width: 26, height: 4, borderRadius: 2 }} />;
   };
@@ -106,7 +106,7 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
           display: "flex",
           flexDirection: centered ? "column" : "row",
           alignItems: centered ? "center" : "flex-start",
-          gap: centered ? 18 : 30,
+          gap: leadGap,
         }}
       >
         {centered ? (
@@ -134,7 +134,15 @@ export const Masthead: React.FC<{ title?: string; tagline?: string }> = ({ title
             }}
           />
         )}
-        <div style={{ minWidth: 0, maxWidth: "100%", flex: 1, textAlign: centered ? "center" : "left" }}>
+        <div
+          style={{
+            minWidth: 0,
+            maxWidth: "100%",
+            flex: 1,
+            paddingRight: rightReserve,
+            textAlign: centered ? "center" : "left",
+          }}
+        >
           {lines.map((line, i) => (
             <div
               key={i}

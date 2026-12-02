@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { files, paths, readVideoSpec } from "./config.mjs";
 import { planScenes, loadAiConfig, resolveApiKey } from "./ai.mjs";
 import { normalizeMultilineTitle } from "./props-shared.mjs";
-import { refineScenePhotoQueries } from "./photo-query.mjs";
+import { applyMediaReviewOverrides, refineScenePhotoQueries } from "./photo-query.mjs";
 import { formatMultilineTitle, textUnits, truncateAtWordBoundary } from "./title-break.mjs";
 import {
   compileRegex,
@@ -897,22 +897,7 @@ if (paths.episodeDir) {
   if (fs.existsSync(mediaReviewFile)) {
     try {
       const mr = JSON.parse(fs.readFileSync(mediaReviewFile, "utf8").replace(/^\uFEFF/, ""));
-      if (!mr?.scriptHash || mr.scriptHash === scriptHash) {
-        for (const ov of Array.isArray(mr?.overrides) ? mr.overrides : []) {
-          if (ov?.action !== "replace") continue;
-          const scene = scenes.find((s) => s.id === ov.sceneId);
-          if (!scene) continue;
-          if (ov.photoKey) scene.photoKey = ov.photoKey;
-          if (ov.newQuery) {
-            scene.photoQuery = ov.newQuery;
-            scene._explicitPhotoQuery = true;
-          }
-          if (ov.localPath) {
-            scene.localPhotoPath = ov.localPath;
-            scene.photoSource = "material";
-          }
-        }
-      }
+      applyMediaReviewOverrides(scenes, mr, { scriptHash });
     } catch {}
   }
 }

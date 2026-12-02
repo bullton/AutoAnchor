@@ -152,7 +152,14 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
             scene.layout === "closing" ? ({ ...scene, credits } as SceneData & { credits: string }) : scene;
           return (
             <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
-              <MotionProvider motion={scene.motion} pace={scene.pace} focal={scene.focal}>
+              <MotionProvider
+                motion={scene.motion}
+                pace={scene.pace}
+                focal={scene.focal}
+                isFirst={sceneIndex === 0}
+                mastheadTitle={showMasthead ? seriesTitle : ""}
+                pinMasthead={showMasthead && mastheadMode !== "first"}
+              >
                 <SceneShell duration={scene.durationInFrames} transition={scene.transition} isFirst={sceneIndex === 0}>
                   <Renderer scene={withCredits} />
                 </SceneShell>

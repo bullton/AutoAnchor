@@ -23,11 +23,13 @@ export const SceneShell: React.FC<{
   const enterFrames = Math.max(10, Math.round(18 * speed));
   const exitFrames = Math.max(8, Math.round(FADE * speed));
 
-  const inO = interpolate(frame, [0, enterFrames], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: Easing.out(Easing.cubic),
-  });
+  const inO = isFirst
+    ? 1
+    : interpolate(frame, [0, enterFrames], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.out(Easing.cubic),
+      });
   const outStart = Math.max(duration - exitFrames, enterFrames);
   const outO = fadeOut
     ? interpolate(frame, [outStart, duration], [1, 0], {
@@ -36,11 +38,13 @@ export const SceneShell: React.FC<{
       })
     : 1;
 
-  let enterStyle: React.CSSProperties = {
-    opacity: Math.min(inO * 1.15, 1),
-    transform: `translateY(${(1 - inO) * 26}px)`,
-  };
-  if (motion) {
+  let enterStyle: React.CSSProperties = isFirst
+    ? { opacity: 1 }
+    : {
+        opacity: Math.min(inO * 1.15, 1),
+        transform: `translateY(${(1 - inO) * 26}px)`,
+      };
+  if (motion && !isFirst) {
     switch (motion.enter) {
       case "rise":
         enterStyle = {

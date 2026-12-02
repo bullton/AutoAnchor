@@ -71,6 +71,7 @@ if (!rawSlides.length || !rawScenes.length) {
 
 const fetchRequests = [];
 for (const scene of rawScenes) {
+  if (scene.localPhotoPath) continue;
   const key = scene.photoKey;
   if (!key || key === "topic") continue;
   if (fetchRequests.some((item) => item.key === key)) continue;
@@ -116,7 +117,7 @@ const scenes = rawScenes.map((scene, sceneIndex) => {
   const frame = Math.round(end * fps);
   const durationInFrames = Math.max(1, frame - prevFrame);
   prevFrame = frame;
-  const photo = resolvePhoto(scene.photoKey, { photoDir, photoOut });
+  const photo = resolvePhoto(scene.photoKey, { photoDir, photoOut, root: paths.root, localPath: scene.localPhotoPath });
   const cues = items.map((item) => ({
     id: item.id,
     text: item.speech,

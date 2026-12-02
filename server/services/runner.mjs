@@ -4,7 +4,13 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { privateAi, runtimeState, setupState } from "../../pipeline/private.mjs";
 import { getChannel, listChannels } from "../../pipeline/channels.mjs";
-import { getEpisode, listEpisodes, syncEpisodeDeliverables, updateEpisode } from "../../pipeline/episodes.mjs";
+import {
+  getEpisode,
+  listEpisodes,
+  resolveEpisodeReview,
+  syncEpisodeDeliverables,
+  updateEpisode,
+} from "../../pipeline/episodes.mjs";
 import { normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
 import { getStylePack, listStylePacks } from "../../pipeline/style-packs.mjs";
 import {
@@ -678,6 +684,11 @@ export function finishJob(job, status, error = "") {
     try {
       if (status === "done" && job.stopAt !== "preview") {
         syncEpisodeDeliverables(job.episodeId, { channelId: job.channelId || "" });
+        resolveEpisodeReview(job.episodeId, {
+          channelId: job.channelId || "",
+          runId: job.id,
+          note: "重新渲染完成后自动消警",
+        });
       }
       const nextEpStatus =
         status === "done"

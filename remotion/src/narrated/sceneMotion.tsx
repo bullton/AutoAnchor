@@ -20,21 +20,30 @@ interface DirectorMotionContextValue {
   motion: SceneMotion | null;
   pace?: string;
   focal?: SceneFocal;
+  isFirst?: boolean;
+  mastheadTitle?: string;
+  pinMasthead?: boolean;
 }
 
 const MotionContext = createContext<DirectorMotionContextValue>({
   motion: null,
   pace: undefined,
   focal: undefined,
+  isFirst: false,
+  mastheadTitle: "",
+  pinMasthead: false,
 });
 
 export const MotionProvider: React.FC<{
   motion?: SceneMotion | null;
   pace?: string;
   focal?: SceneFocal;
+  isFirst?: boolean;
+  mastheadTitle?: string;
+  pinMasthead?: boolean;
   children: React.ReactNode;
-}> = ({ motion, pace, focal, children }) => (
-  <MotionContext.Provider value={{ motion: motion || null, pace, focal }}>
+}> = ({ motion, pace, focal, isFirst = false, mastheadTitle = "", pinMasthead = false, children }) => (
+  <MotionContext.Provider value={{ motion: motion || null, pace, focal, isFirst, mastheadTitle, pinMasthead }}>
     {children}
   </MotionContext.Provider>
 );
@@ -42,6 +51,35 @@ export const MotionProvider: React.FC<{
 export const useSceneMotion = () => useContext(MotionContext).motion;
 export const useScenePace = () => useContext(MotionContext).pace;
 export const useSceneFocal = () => useContext(MotionContext).focal;
+export const useIsFirstScene = () => Boolean(useContext(MotionContext).isFirst);
+export const useMastheadInfo = () => {
+  const ctx = useContext(MotionContext);
+  return {
+    mastheadTitle: String(ctx.mastheadTitle || ""),
+    pinMasthead: Boolean(ctx.pinMasthead),
+  };
+};
+
+const normTitleText = (text: string) =>
+  String(text || "")
+    .replace(/[\s，,。！？!?；;：:、“”"'‘’（）()《》<>·—\-]/g, "")
+    .toLowerCase();
+
+export function titlesOverlap(a: string, b: string): boolean {
+  const na = normTitleText(a);
+  const nb = normTitleText(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  if (na.length < 4 || nb.length < 4) return false;
+  const setA = new Set(Array.from(na));
+  const charsB = Array.from(nb);
+  let hits = 0;
+  for (const ch of charsB) {
+    if (setA.has(ch)) hits += 1;
+  }
+  const ratio = hits / Math.min(setA.size, new Set(charsB).size);
+  return ratio >= 0.45;
+}
 export const useEffectivePace = () => {
   const ctx = useContext(MotionContext);
   return ctx.motion?.pace || ctx.pace || "steady";

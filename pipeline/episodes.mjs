@@ -444,13 +444,34 @@ export function saveEpisodeReview(episodeId, payload = {}, { channelId = "", dir
   return { review, episode };
 }
 
+export function resolveEpisodeReview(episodeId, { channelId = "", dir = "", note = "", runId = "" } = {}) {
+  const found = findEpisode(episodeId, { channelId, dir });
+  if (!found) throw new Error(`剧集不存在：${episodeId}`);
+  const { paths: p } = found;
+  const current = readJsonSafe(p.reviewFile, null);
+  if (!current || typeof current !== "object") {
+    return { ok: true, resolved: false, review: null, episode: readJsonSafe(p.episodeJson, null) };
+  }
+  const cleanNote = String(note || "").trim().slice(0, 400);
+  const nextReview = {
+    ...current,
+    resolved: true,
+    resolvedAt: new Date().toISOString(),
+    ...(cleanNote ? { resolutionNote: cleanNote } : {}),
+    ...(runId ? { resolvedByRunId: String(runId).slice(0, 80) } : {}),
+  };
+  writeJsonAtomic(p.reviewFile, nextReview);
+  const episode = updateEpisode(found.episodeId, {}, { channelId: found.channelId, dir });
+  return { ok: true, resolved: true, review: nextReview, episode };
+}
+
 export function syncEpisodeDeliverables(episodeId, { channelId = "", dir = "" } = {}) {
   const found = findEpisode(episodeId, { channelId, dir });
   if (!found) throw new Error(`剧集不存在：${episodeId}`);
   const { paths: p } = found;
   fs.mkdirSync(p.deliverablesDir, { recursive: true });
   const copied = [];
-  const artifactFiles = ["final.mp4", "subtitles.srt", "qa-report.json", "qa-contact-sheet.jpg"];
+  const artifactFiles = ["final.mp4", "subtitles.srt", "qa-report.json", "qa-contact-sheet.jpg", "cover-frame0.jpg"];
   for (const name of artifactFiles) {
     const src = path.join(p.artifactsDir, name);
     if (!fs.existsSync(src)) continue;

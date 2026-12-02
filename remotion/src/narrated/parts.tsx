@@ -22,6 +22,9 @@ import {
   focalProfile,
   motionIntensity,
   motionSpeed,
+  titlesOverlap,
+  useIsFirstScene,
+  useMastheadInfo,
   useSceneFocal,
   useSceneMotion,
   useScenePace,
@@ -51,14 +54,17 @@ export const Headline: React.FC<{
   const frame = useCurrentFrame();
   const motion = useSceneMotion();
   const scenePace = useScenePace();
+  const isFirstScene = useIsFirstScene();
   const I = motionIntensity(motion);
   const speed = motionSpeed(motion, scenePace);
   const dur = Math.max(10, Math.round(18 * speed));
-  const enter = interpolate(frame, [start, start + dur], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: Easing.out(Easing.cubic),
-  });
+  const enter = isFirstScene && start === 0
+    ? 1
+    : interpolate(frame, [start, start + dur], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.out(Easing.cubic),
+      });
 
   let anim: React.CSSProperties = {
     opacity: enter,
@@ -285,14 +291,21 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
   const motion = useSceneMotion();
   const scenePace = useScenePace();
   const focal = useSceneFocal();
+  const isFirstScene = useIsFirstScene();
+  const masthead = useMastheadInfo();
+  if (isFirstScene && masthead.pinMasthead && titlesOverlap(title, masthead.mastheadTitle)) {
+    return null;
+  }
   const fp = focalProfile(focal);
   const dur = Math.max(10, Math.round(15 * motionSpeed(motion, scenePace)));
   const centered = look.titleAlign === "center";
-  const enter = interpolate(frame, [fp.titleDelay, fp.titleDelay + dur], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: Easing.out(Easing.cubic),
-  });
+  const enter = isFirstScene
+    ? 1
+    : interpolate(frame, [fp.titleDelay, fp.titleDelay + dur], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.out(Easing.cubic),
+      });
   const tb = layout.titleBar;
   const tbScale = Math.min(1.8, Math.max(0.5, Number(tb?.scale) || 1));
   const tbOffsetX = Math.min(320, Math.max(-320, Math.round(Number(tb?.offsetX) || 0)));
@@ -302,10 +315,10 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
   const cm = canvasMetrics(width, height);
   const fit = fitTitleBlock(title || "", {
     width: box.width,
-    maxHeight: Math.round(168 * Math.max(0.7, cm.scaleY)),
-    maxSize: Math.round(70 * Math.max(0.76, cm.scaleY)),
-    minSize: Math.round(32 * Math.max(0.78, cm.scaleY)),
-    hardMinSize: 24,
+    maxHeight: Math.round(136 * Math.max(0.7, cm.scaleY)),
+    maxSize: Math.round(52 * Math.max(0.76, cm.scaleY)),
+    minSize: Math.round(28 * Math.max(0.78, cm.scaleY)),
+    hardMinSize: 22,
     lineHeight: 1.2,
     letterSpacing: look.titleTracking,
     maxLines: 3,
@@ -313,7 +326,7 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
     maxUnitsPerLine: cm.isLandscape ? 20 : 14,
   });
   const titleLines = fit.lines;
-  const barTitleSize = titleLines.length ? Math.max(22, Math.round(fit.size * tbScale)) : 64;
+  const barTitleSize = titleLines.length ? Math.max(22, Math.round(fit.size * tbScale)) : 46;
   return (
     <div
       style={{
@@ -345,7 +358,7 @@ export const TitleBar: React.FC<{ kicker: string; title: string; overlay?: boole
           left: box.left + tbOffsetX,
           top: cm.titleBarTop + tbOffsetY,
           width: box.width,
-          minHeight: Math.round(165 * Math.max(0.65, cm.scaleY)),
+          minHeight: Math.round(136 * Math.max(0.65, cm.scaleY)),
           display: "flex",
           alignItems: "center",
           transform: `translateY(${(1 - enter) * -18}px)`,
@@ -416,10 +429,13 @@ export const PhotoLayer: React.FC<{
   const focusY = focusParts[1] || "38%";
   const photoPosition =
     photoKind === "pan" ? `${50 + (prog - 0.5) * 12 * I}% ${focusY}` : focus;
-  const appear = interpolate(frame, [start, start + 18], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const isFirstScene = useIsFirstScene();
+  const appear = isFirstScene && start === 0
+    ? 1
+    : interpolate(frame, [start, start + 18], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
 
   const box: React.CSSProperties =
     variant === "band"
@@ -574,10 +590,13 @@ export const PlotGrid: React.FC<{ duration: number; height?: number }> = ({
   const frame = useCurrentFrame();
   const { width: canvasW, height: canvasH } = useVideoConfig();
   const resolvedH = height ?? photoFillHeight(null, canvasH);
-  const appear = interpolate(frame, [0, 26], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const isFirstScene = useIsFirstScene();
+  const appear = isFirstScene
+    ? 1
+    : interpolate(frame, [0, 26], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
   const cols = [0.16, 0.1, 0.13, 0.09, 0.14, 0.11, 0.12];
   const rows = [0.3, 0.36, 0.34];
   let x = 0;

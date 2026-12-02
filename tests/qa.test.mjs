@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { evaluateQaReport, parseBlackDetect } from "../pipeline/qa-checks.mjs";
+import { evaluateQaReport, parseBlackDetect, parseFrameLumaStats } from "../pipeline/qa-checks.mjs";
 import { paths } from "../pipeline/config.mjs";
 import { createAppServer } from "../server.mjs";
 
@@ -136,6 +136,9 @@ test("06_qa.mjs inspects a real synthetic MP4 and generates qa-report.json + qa-
   assert.equal(report.metrics.height, 960);
   assert.ok(report.metrics.avDiff <= 0.35);
   assert.equal(report.contactSheet, "qa-contact-sheet.jpg");
+  assert.equal(report.coverFrame, "cover-frame0.jpg");
+  assert.ok(fs.existsSync(path.join(tmpDir, "cover-frame0.jpg")));
+  assert.equal(report.checks.find((c) => c.id === "first-frame")?.status, "pass");
 });
 
 test("server QA endpoint returns 404 for nonexistent run", async () => {
@@ -190,4 +193,37 @@ test("evaluateQaReport photo-audit flags suspicious queries and duplicate photos
   assert.equal(clean.checks.find((c) => c.id === "photo-audit")?.status, "pass");
   assert.equal(clean.visualReview?.needsVisualReview, true);
   assert.equal(clean.visualReview?.photoScenes.length, 3);
+});
+
+test("parseFrameLumaStats and evaluateQaReport first-frame check detect black vs usable cover frame", () => {
+  assert.deepEqual(
+    parseFrameLumaStats("frame:0 pts:0\nlavfi.signalstats.YAVG=42.75\nlavfi.signalstats.YMAX=218"),
+    { yavg: 42.75, ymax: 218 },
+  );
+  const base = {
+    videoPath: "final.mp4",
+    probe: {
+      duration: 8.0,
+      sizeBytes: 102400,
+      video: { codec: "h264", width: 1080, height: 1920, fps: 30, duration: 8.0 },
+      audio: { codec: "aac", duration: 8.0 },
+    },
+    blackIntervals: [],
+    loudness: { input_i: "-16.0", input_tp: "-1.5" },
+    contactSheet: { ok: true, path: "qa-contact-sheet.jpg", size: 20480 },
+  };
+  const blackFirst = evaluateQaReport({
+    ...base,
+    firstFrame: { ok: true, path: "cover-frame0.jpg", size: 8192, yavg: 16.0, ymax: 16 },
+  });
+  assert.equal(blackFirst.status, "fail");
+  assert.equal(blackFirst.checks.find((c) => c.id === "first-frame")?.status, "fail");
+
+  const goodFirst = evaluateQaReport({
+    ...base,
+    firstFrame: { ok: true, path: "cover-frame0.jpg", size: 24576, yavg: 58.2, ymax: 235 },
+  });
+  assert.equal(goodFirst.status, "pass");
+  assert.equal(goodFirst.coverFrame, "cover-frame0.jpg");
+  assert.equal(goodFirst.checks.find((c) => c.id === "first-frame")?.status, "pass");
 });

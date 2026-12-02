@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   HAS_CJK,
+  applyMediaReviewOverrides,
   buildSceneChineseQuery,
   extractChineseKeywords,
   isOffTopicAudienceQuery,
@@ -196,4 +197,36 @@ test("refineScenePhotoQueries preserves explicit external queries and produces m
   assert.match(heuristicScenes[0].photoQuery, /神舟二十三号/);
   assert.doesNotMatch(heuristicScenes[0].photoQuery, /^二十\b/);
   assert.match(heuristicScenes[1].photoQuery, /神舟二十三号/);
+});
+
+test("applyMediaReviewOverrides supports replace, reject, localPath, and cache-busting on query change", () => {
+  const scenes = [
+    { id: "sc01", photoKey: "old-key-1", photoQuery: "旧关键词", wikiTitle: "OldWiki", photoSource: "network" },
+    { id: "sc02", photoKey: "old-key-2", photoQuery: "错人图", wikiTitle: "WrongPerson", photoSource: "network" },
+    { id: "sc03", photoKey: "old-key-3", photoQuery: "本地替换", photoSource: "network" },
+  ];
+  applyMediaReviewOverrides(
+    scenes,
+    {
+      scriptHash: "hash1234",
+      overrides: [
+        { sceneId: "sc01", action: "replace", newQuery: "巴菲特 奥马哈 演讲" },
+        { sceneId: "sc02", action: "reject", newQuery: "伯克希尔 股东大会" },
+        { sceneId: "sc03", action: "replace", localPath: "assets/materials/custom.jpg" },
+      ],
+    },
+    { scriptHash: "hash1234" },
+  );
+  assert.equal(scenes[0].photoQuery, "巴菲特 奥马哈 演讲");
+  assert.equal(scenes[0].wikiTitle, "");
+  assert.notEqual(scenes[0].photoKey, "old-key-1");
+  assert.match(scenes[0].photoKey, /^old-key-1-r[a-f0-9]{6}$/);
+
+  assert.equal(scenes[1].photoQuery, "伯克希尔 股东大会");
+  assert.equal(scenes[1].wikiTitle, "");
+  assert.notEqual(scenes[1].photoKey, "old-key-2");
+  assert.match(scenes[1].photoKey, /^old-key-2-x[a-f0-9]{6}$/);
+
+  assert.equal(scenes[2].localPhotoPath, "assets/materials/custom.jpg");
+  assert.equal(scenes[2].photoSource, "material");
 });

@@ -3341,9 +3341,9 @@ function previewCanvasMetrics(width = 1080, height = 1920) {
   const isDefault = Math.round(w) === 1080 && Math.round(h) === 1920;
   const side = isDefault ? 66 : Math.round(66 * Math.min(1.35, Math.max(0.85, scaleX)));
   const safeBottom = isDefault ? 380 : Math.round(380 * Math.max(0.56, scaleY));
-  const titleH = isDefault ? 590 : Math.round(Math.max(332, h * (590 / 1920)));
-  const titleBarTop = isDefault ? 410 : Math.round(Math.max(200, titleH * (410 / 590)));
-  const textAnchor = isDefault ? 668 : Math.round(titleH + Math.max(36, 78 * scaleY));
+  const titleH = isDefault ? 636 : Math.round(Math.max(360, h * (636 / 1920)));
+  const titleBarTop = isDefault ? 464 : Math.round(Math.max(228, titleH * (464 / 636)));
+  const textAnchor = isDefault ? 714 : Math.round(titleH + Math.max(36, 78 * scaleY));
   return {
     width: w,
     height: h,
@@ -3355,15 +3355,15 @@ function previewCanvasMetrics(width = 1080, height = 1920) {
     titleH,
     titleBarTop,
     textAnchor,
-    mastheadTop: isDefault ? 76 : Math.round(76 * Math.max(0.62, scaleY)),
-    mastheadMaxHeight: isDefault ? 260 : Math.round(260 * Math.max(0.56, scaleY)),
-    mastheadMaxSize: isDefault ? 136 : Math.round(136 * Math.max(0.6, scaleY)),
-    mastheadMinSize: isDefault ? 52 : Math.round(52 * Math.max(0.7, scaleY)),
-    mastheadTagMaxSize: isDefault ? 30 : Math.round(30 * Math.max(0.78, scaleY)),
-    mastheadTagMinSize: isDefault ? 20 : Math.round(20 * Math.max(0.85, scaleY)),
-    materialFullTop: isDefault ? 600 : Math.round(titleH + 10),
+    mastheadTop: isDefault ? 148 : Math.round(148 * Math.max(0.55, scaleY)),
+    mastheadMaxHeight: isDefault ? 290 : Math.round(290 * Math.max(0.56, scaleY)),
+    mastheadMaxSize: isDefault ? 152 : Math.round(152 * Math.max(0.6, scaleY)),
+    mastheadMinSize: isDefault ? 60 : Math.round(60 * Math.max(0.7, scaleY)),
+    mastheadTagMaxSize: isDefault ? 28 : Math.round(28 * Math.max(0.78, scaleY)),
+    mastheadTagMinSize: isDefault ? 19 : Math.round(19 * Math.max(0.85, scaleY)),
+    materialFullTop: isDefault ? 646 : Math.round(titleH + 10),
     materialTopTop: isDefault ? 980 : Math.round(h * 0.52),
-    materialLeftTop: isDefault ? 660 : Math.round(titleH + 40),
+    materialLeftTop: isDefault ? 700 : Math.round(titleH + 40),
     materialLeftSplit: isDefault ? 620 : Math.round(w * (620 / 1080)),
     materialTopBoxH: isDefault ? 560 : Math.round(Math.max(300, h * (560 / 1920))),
   };
@@ -3613,8 +3613,14 @@ function previewMasthead(pal, { hideTagline = false, layout = uiLayout(), cm = p
   const tbScale = clampNumber(tb.scale, 0.5, 1.8, 1);
   const tbOffX = Math.round(clampNumber(tb.offsetX, -320, 320, 0));
   const tbOffY = Math.round(clampNumber(tb.offsetY, -280, 360, 0));
-  const fit = previewTitleLines(copy.title, Math.max(240, cw - cm.side * 2 - 36), cm.mastheadMaxSize, cm.mastheadMinSize, {
-    hardMinSize: 28,
+  const centered = look.align === "center";
+  const rightReserve = centered ? 0 : 28;
+  const barWidth = look.rule === "hairline" ? 3 : 6;
+  const leadGap = centered ? 16 : 22;
+  const mastheadInnerW = cw - cm.side * 2;
+  const mastheadTextW = Math.max(240, mastheadInnerW - (centered ? 0 : barWidth + leadGap) - rightReserve);
+  const fit = previewTitleLines(copy.title, mastheadTextW, cm.mastheadMaxSize, cm.mastheadMinSize, {
+    hardMinSize: 32,
     maxHeight: cm.mastheadMaxHeight,
     lineHeight: 1.06,
     letterSpacing: look.track || 0,
@@ -3624,8 +3630,7 @@ function previewMasthead(pal, { hideTagline = false, layout = uiLayout(), cm = p
   });
   if (!fit || !fit.lines.length) return "";
   const lines = fit.lines;
-  const size = Math.max(24, Math.round(fit.size * mScale));
-  const centered = look.align === "center";
+  const size = Math.max(28, Math.round(fit.size * mScale));
   const barHeight = Math.round(size * 1.06 * lines.length + (lines.length > 1 ? 6 : 0));
   const titleHtml = lines
     .map(
@@ -3663,15 +3668,15 @@ function previewMasthead(pal, { hideTagline = false, layout = uiLayout(), cm = p
       : look.marker === "dot"
         ? '<div style="position:absolute;right:' + cm.side + "px;top:" + cornerTop + 'px;width:14px;height:14px;border-radius:50%;background:' + pal.accent + ';opacity:0.9"></div>'
         : look.marker === "bracket"
-          ? '<div style="position:absolute;right:' + cm.side + "px;top:" + (cornerTop - 12) + "px;font-family:" + look.display + ";font-size:34px;font-weight:700;color:" + pal.accent + '">]</div>'
+          ? '<div style="position:absolute;right:' + cm.side + "px;top:" + (cm.mastheadTop + mOffY + 8) + 'px;width:16px;height:22px;border-top:2.5px solid ' + pal.accent + ";border-right:2.5px solid " + pal.accent + ';opacity:0.9"></div>'
           : '<div style="position:absolute;right:' + cm.side + "px;top:" + cornerTop + "px;width:" + (look.marker === "bar" ? 26 : 12) + "px;height:" + (look.marker === "bar" ? 4 : 12) + 'px;' + (look.marker === "diamond" ? "transform:rotate(45deg);" : "") + "background:" + pal.accent + ';opacity:0.9"></div>';
   const lead = centered
     ? '<div style="width:88px;height:' + (look.radius > 0 ? 8 : 6) + 'px;border-radius:' + (look.radius > 0 ? 999 : 0) + 'px;background:' + pal.accent + ";box-shadow:0 0 22px " + pal.accent + '44"></div>'
-    : '<div style="flex:none;width:6px;height:' + barHeight + 'px;margin-top:8px;border-radius:' + (look.radius > 0 ? 3 : 0) + 'px;background:linear-gradient(180deg,' + pal.accent + "," + pal.accent + '66 78%,transparent);box-shadow:0 0 22px ' + pal.accent + '44"></div>';
+    : '<div style="flex:none;width:' + barWidth + "px;height:" + barHeight + 'px;margin-top:8px;border-radius:' + (look.radius > 0 ? 3 : 0) + 'px;background:linear-gradient(180deg,' + pal.accent + "," + pal.accent + '66 78%,transparent);box-shadow:0 0 22px ' + pal.accent + '44"></div>';
   return '<div style="position:absolute;inset:0;z-index:60;pointer-events:none">' +
-    '<div style="position:absolute;left:' + (cm.side + mOffX) + "px;width:" + (cw - cm.side * 2) + "px;top:" + (cm.mastheadTop + mOffY) + 'px;display:flex;' + (centered ? "flex-direction:column;align-items:center;gap:18px" : "gap:30px") + '">' +
+    '<div style="position:absolute;left:' + (cm.side + mOffX) + "px;width:" + mastheadInnerW + "px;top:" + (cm.mastheadTop + mOffY) + 'px;display:flex;' + (centered ? "flex-direction:column;align-items:center;gap:16px" : "gap:22px") + '">' +
       lead +
-      '<div style="min-width:0;max-width:100%;flex:1;text-align:' + (centered ? "center" : "left") + '">' + titleHtml + '</div>' +
+      '<div style="min-width:0;max-width:100%;flex:1;padding-right:' + rightReserve + "px;text-align:" + (centered ? "center" : "left") + '">' + titleHtml + '</div>' +
     '</div>' +
     tagHtml +
     corner +
@@ -3687,9 +3692,9 @@ function previewTitleBar(scene, pal, hasPhoto = true, { layout = uiLayout(), box
   const tbOffX = Math.round(clampNumber(tb.offsetX, -320, 320, 0));
   const tbOffY = Math.round(clampNumber(tb.offsetY, -280, 360, 0));
   const centered = look.align === "center";
-  const fit = previewTitleLines(text, boxW, Math.round(70 * Math.max(0.76, cm.scaleY)), Math.round(32 * Math.max(0.78, cm.scaleY)), {
-    hardMinSize: 24,
-    maxHeight: Math.round(168 * Math.max(0.7, cm.scaleY)),
+  const fit = previewTitleLines(text, boxW, Math.round(52 * Math.max(0.76, cm.scaleY)), Math.round(28 * Math.max(0.78, cm.scaleY)), {
+    hardMinSize: 22,
+    maxHeight: Math.round(136 * Math.max(0.7, cm.scaleY)),
     lineHeight: 1.2,
     letterSpacing: look.track || 0,
     maxLines: 3,
@@ -3704,7 +3709,7 @@ function previewTitleBar(scene, pal, hasPhoto = true, { layout = uiLayout(), box
     ? "none"
     : "linear-gradient(180deg," + pal.bg + "F2 0%," + pal.bg + "DE 42%," + pal.bg + "A8 68%," + pal.bg + "52 86%," + pal.bg + "00 100%)";
   return '<div style="position:absolute;left:0;top:0;width:' + cm.width + "px;height:" + cm.titleH + "px;overflow:" + (hasPhoto ? "visible" : "hidden") + ";z-index:20;background:" + bgCss + '">' +
-    '<div style="position:absolute;left:' + (boxLeft + tbOffX) + "px;top:" + (cm.titleBarTop + tbOffY) + "px;width:" + boxW + "px;min-height:" + Math.round(165 * Math.max(0.65, cm.scaleY)) + "px;display:flex;align-items:center;justify-content:" + (centered ? "center" : "flex-start") + '">' +
+    '<div style="position:absolute;left:' + (boxLeft + tbOffX) + "px;top:" + (cm.titleBarTop + tbOffY) + "px;width:" + boxW + "px;min-height:" + Math.round(136 * Math.max(0.65, cm.scaleY)) + "px;display:flex;align-items:center;justify-content:" + (centered ? "center" : "flex-start") + '">' +
       '<div style="font-family:' + look.display + ";font-size:" + size + "px;line-height:1.2;letter-spacing:" + look.track + "px;font-weight:" + look.weight + ";text-transform:" + (look.upper ? "uppercase" : "none") + ";color:" + pal.ink + ";width:100%;max-width:" + boxW + "px;text-align:" + (centered ? "center" : "left") + ';display:flex;flex-direction:column;justify-content:center;text-shadow:0 4px 26px rgba(0,0,0,0.68)">' + linesHtml + '</div>' +
     '</div>' +
   '</div>';
@@ -3838,9 +3843,9 @@ function previewVariantBody(scene, pal, look, geom = {}) {
     const shownItems = items.slice(0, 2);
     const hDs = previewDensityScale(shownItems, boxH);
     const availW = Math.max(360, boxW - 42);
-    const titleFit = previewTitleLines(scene.title, boxW, 82, 52, {
-      hardMinSize: 30,
-      maxHeight: 320,
+    const titleFit = previewTitleLines(scene.title, boxW, 108, 60, {
+      hardMinSize: 34,
+      maxHeight: 360,
       lineHeight: 1.18,
       letterSpacing: look.track || 0,
       maxLines: 3,
@@ -3853,7 +3858,7 @@ function previewVariantBody(scene, pal, look, geom = {}) {
       <div style="font-family:${look.display};font-size:${titleFit?.size || 62}px;line-height:1.18;font-weight:900;color:${pal.ink};text-shadow:0 6px 30px rgba(0,0,0,0.55)">${tLines}</div>
       <div style="width:96px;height:4px;background:${pal.accent};margin:24px 0"></div>
       <div style="display:flex;flex-direction:column;gap:16px">${shownItems.map((t, i) => {
-        const bodySize = Math.round((i === 0 ? previewFitTextSize(t, 44, 52, availW, 2, 34) : previewFitTextSize(t, 40, 46, availW, 2, 32)) * hDs);
+        const bodySize = Math.round((i === 0 ? previewFitTextSize(t, 38, 44, availW, 2, 30) : previewFitTextSize(t, 34, 40, availW, 2, 28)) * hDs);
         return `<div style="display:flex;gap:12px;align-items:flex-start">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${bodySize}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 600 : 400};overflow-wrap:break-word">${hl(t)}</div></div>`;
       }).join("")}</div>
     </div>`;
@@ -3989,9 +3994,9 @@ function previewVariantBody(scene, pal, look, geom = {}) {
     return `<div style="width:100%;background:${cardBg};border:1.5px solid ${pal.line};border-radius:${rad}px;padding:32px 32px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:18px"><div style="width:10px;height:10px;border-radius:5px;background:${pal.accent}"></div><div style="font-size:32px;letter-spacing:5px;font-weight:600;color:${pal.accent}">${esc(scene.barTitle || scene.kicker || "")}</div></div>${list.map((t, i) => `<div style="display:flex;gap:12px;align-items:flex-start;margin-top:${i === 0 ? 0 : 16}px">${previewMarker(look, i === 0 ? pal.accent : pal.inkFaint, 16)}<div style="flex:1;min-width:0;font-size:${Math.round((i === 0 ? previewFitTextSize(t, 42, 46, availW, 2, 32) : previewFitTextSize(t, 38, 42, availW, 2, 30)) * lDs)}px;line-height:1.5;color:${i === 0 ? pal.ink : pal.inkDim};font-weight:${i === 0 ? 700 : 500};overflow-wrap:break-word">${hl(t)}</div></div>`).join("")}</div>`;
   }
   if (variant === "location-full") {
-    const titleFit = previewTitleLines(scene.title, boxW, 62, 44, {
-      hardMinSize: 28,
-      maxHeight: 240,
+    const titleFit = previewTitleLines(scene.title, boxW, 84, 52, {
+      hardMinSize: 30,
+      maxHeight: 280,
       lineHeight: 1.2,
       letterSpacing: look.track || 0,
       maxLines: 3,
@@ -5108,6 +5113,34 @@ function updateRunButtons() {
   renderStoryboardStatus();
 }
 
+function jobMediaUrl(job, filename) {
+  const name = encodeURIComponent(String(filename || ""));
+  if (job?.episodeId) {
+    const ch = encodeURIComponent(String(job.channelId || "default"));
+    const ep = encodeURIComponent(String(job.episodeId));
+    return U(`/media/episode/${ch}/${ep}/${name}`);
+  }
+  return U(`/media/run/${encodeURIComponent(String(job?.id || ""))}/${name}`);
+}
+
+function syncResultVideoFrame(video, source = null) {
+  if (!video) return;
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    const ratio = video.videoWidth / video.videoHeight;
+    const landscape = ratio > 1.08;
+    video.classList.toggle("is-landscape", landscape);
+    video.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+    video.style.width = landscape ? "100%" : ratio >= 0.88 ? "min(100%, 440px)" : "";
+    return;
+  }
+  const ar = String(source?.ui?.aspectRatio || source?.aspectRatio || currentUi().aspectRatio || "9:16");
+  const landscape = ar === "16:9" || ar === "4:3";
+  const ratioMap = { "16:9": "16 / 9", "4:3": "4 / 3", "3:4": "3 / 4", "1:1": "1 / 1", "9:16": "9 / 16" };
+  video.classList.toggle("is-landscape", landscape);
+  video.style.aspectRatio = ratioMap[ar] || "9 / 16";
+  video.style.width = landscape ? "100%" : ar === "1:1" || ar === "3:4" ? "min(100%, 440px)" : "";
+}
+
 function applyJob(job) {
   state.job = job;
   if (!job) {
@@ -5148,15 +5181,22 @@ function applyJob(job) {
   }
   const video = $("#resultVideo");
   if (hasVideo) {
-    const src = U(`/media/run/${job.id}/final.mp4`);
-    if (video.getAttribute("src") !== src) video.setAttribute("src", src);
+    const src = jobMediaUrl(job, "final.mp4");
+    if (video.getAttribute("src") !== src) {
+      video.setAttribute("src", src);
+      syncResultVideoFrame(video, job);
+      video.load();
+    }
     video.classList.remove("hidden");
     $("#resultEmpty").classList.add("hidden");
     $("#downloadVideo").classList.remove("hidden");
     $("#downloadVideo").setAttribute("href", `${src}?download=1`);
     $("#downloadVideo").setAttribute("download", `${job.id}.mp4`);
     $("#resultTag").textContent = fmtDur(job.duration);
-    $("#resultMeta").textContent = `时长 ${fmtDur(job.duration)} · 大小 ${fmtSize(job.size)} · 1080×1920 · 30fps`;
+    const mw = job.qa?.metrics?.width || 1080;
+    const mh = job.qa?.metrics?.height || 1920;
+    const mfps = job.qa?.metrics?.fps || 30;
+    $("#resultMeta").textContent = `时长 ${fmtDur(job.duration)} · 大小 ${fmtSize(job.size)} · ${mw}×${mh} · ${mfps}fps`;
     renderQaCard(job);
     if (!job.qa && state.qaFetchedFor !== job.id) {
       state.qaFetchedFor = job.id;
@@ -5210,7 +5250,7 @@ function renderQaCard(job) {
       return `<span class="px-chip ${cls}" title="${esc(c.detail || "")}">${esc(c.name)}：${esc(c.detail || c.status)}</span>`;
     })
     .join("");
-  const sheetUrl = qa.contactSheet ? U(`/media/run/${job.id}/${encodeURIComponent(qa.contactSheet)}`) : "";
+  const sheetUrl = qa.contactSheet ? jobMediaUrl(job, qa.contactSheet) : "";
   const sheetHtml = sheetUrl
     ? `<a class="qa-sheet" href="${sheetUrl}" target="_blank" rel="noopener"><img src="${sheetUrl}" alt="关键帧拼图" loading="lazy" /></a>`
     : "";
@@ -6596,9 +6636,13 @@ function bind() {
   });
 
   $("#openFolder").addEventListener("click", () => {
-    const id = state.job?.id;
+    const id = state.job?.id || state.activeEpisode?.episode?.id;
     if (!id) return;
     api(`/api/runs/${id}/reveal`, { method: "POST" }).catch((err) => toast(err.message, "error"));
+  });
+
+  $("#resultVideo")?.addEventListener("loadedmetadata", (event) => {
+    syncResultVideoFrame(event.currentTarget, state.job || state.activeEpisode?.episode);
   });
 
   $("#qaCard")?.addEventListener("click", async (event) => {
@@ -7037,12 +7081,32 @@ async function selectEpisode(episodeId) {
     if (detail.episode?.hasFinalVideo) {
       const video = $("#resultVideo");
       const src = U(`/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}/final.mp4`);
-      video.setAttribute("src", src);
+      if (video.getAttribute("src") !== src) {
+        video.setAttribute("src", src);
+        syncResultVideoFrame(video, detail.episode);
+        video.load();
+      }
       video.classList.remove("hidden");
       $("#resultEmpty").classList.add("hidden");
       $("#downloadVideo").classList.remove("hidden");
       $("#downloadVideo").setAttribute("href", `${src}?download=1`);
       $("#downloadVideo").setAttribute("download", `${detail.episode.id}.mp4`);
+      const m = detail.qaReport?.metrics;
+      if (m?.duration) $("#resultTag").textContent = fmtDur(m.duration);
+      if (m?.duration || m?.sizeBytes) {
+        $("#resultMeta").textContent = `时长 ${fmtDur(m.duration)} · 大小 ${fmtSize(m.sizeBytes)} · ${m.width || 1080}×${m.height || 1920} · ${m.fps || 30}fps`;
+      }
+      $("#openFolder").disabled = false;
+      if (detail.qaReport) {
+        renderQaCard({
+          id: detail.episode.id,
+          episodeId: detail.episode.id,
+          channelId: detail.episode.channelId,
+          status: "done",
+          finalVideo: src,
+          qa: detail.qaReport,
+        });
+      }
     }
   } catch (err) {
     toast(err.message, "error");

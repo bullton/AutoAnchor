@@ -1,7 +1,7 @@
 # M1 实施规格书：双模式底座 + 多集队列 + WorkBuddy 工具链
 
 > **对应总路线**：[PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md) · **阶段 M1**  
-> **状态**：规格定稿，待按批次实施（`2026-12-01`）  
+> **状态**：M1.1–M1.6 已全部完成并验收通过（`2026-12-02`）  
 > **前置约束**：遵守 [AGENTS.md](file:///d:/oral-video-studio/AGENTS.md) 全部红线（零根目录 npm 依赖、跨机路径可移植、私有配置脱敏、契约同步）。
 
 ---
@@ -211,3 +211,37 @@ Queue Item 状态机：
 | **M1.3** | 持久化 FIFO 批量队列 + `/api/channels` / `/api/episodes` / `/api/queue` 路由 | `server/services/queue.mjs`, `server/services/runner.mjs`, `server/routes/episodes.mjs`, `server/routes/run.mjs`, `server/app.mjs`, `server/context.mjs` | 新增 `tests/queue.test.mjs`，验证多集排队、单条失败隔离、重启恢复与原有 16 单测零退化 |
 | **M1.4** | `agent/cli.mjs` 细粒度工具链 + `agent/schema.json` + 重写 `SKILL.md` | `agent/cli.mjs`, `agent/run.mjs`, `agent/schema.json`, `SKILL.md` | 新增 `tests/dual-mode-cli.test.mjs`，无内部 AI Key 下用 CLI 跑通创建→应用契约→入队→QA 查询 |
 | **M1.5** | WebUI 双模式适配 + 频道/剧集/批量队列/审片面板 + 联调收口 | `index.html`, `app.js`, `styles.css` | `npm run check`、`node --check app.js`、`npm test` 全绿；端到端实测连续入队 3 篇文案自动出片且不互相覆盖 |
+| **M1.6** | 实战修正与收口补丁（首帧即封面、审图前置与缓存失效、审片自动消警、版式与红线对齐） | `remotion/src/narrated/{sceneMotion,SceneShell,parts,variants,Masthead,NarratedVideo}.tsx`, `pipeline/{01_storyboard,qa-checks,06_qa}.mjs`, `agent/cli.mjs`, `server/routes/episodes.mjs`, `SKILL.md` | 新增首帧非黑/缓存穿透/审片消警单测；自定义频道连续入队 3 集实测通过，成片第 0 帧可用作封面 |
+
+---
+
+## 八、M1.6 实战修正与收口补丁（进入 M2 前必做）
+
+基于 M1.1–M1.5 交付后的真实成片目视检查（`qa-contact-sheet.jpg`）与 Agent 实跑复盘，在启动 M2 之前先完成以下 5 项轻量收口修正：
+
+### M1.6.1 首帧即封面（修复第 0 帧全黑无画面，作为 M2 独立封面功能前的过渡替代）
+- **现状根因**：第 0 帧仅有 `<SceneShell>` 之外的 `<Masthead>` 文字、画面几乎全黑，由 3 处入场透明叠加导致：
+  1. [SceneShell.tsx](file:///d:/oral-video-studio/remotion/src/narrated/SceneShell.tsx)：`isFirst={true}` 时仅绕过了 `transition`，未绕过 `inO = interpolate(frame, [0, enterFrames], [0, 1])` 导致的 `enterStyle.opacity = 0`（或 `clipPath: inset(0 0 100% 0)`）；
+  2. [parts.tsx](file:///d:/oral-video-studio/remotion/src/narrated/parts.tsx)：`PhotoLayer`（`appear = interpolate(frame, [start, start + 18], [0, 1])`）与 `PlotGrid` 在第 0 帧同样从 `opacity: 0` 淡入；
+  3. [variants.tsx](file:///d:/oral-video-studio/remotion/src/narrated/variants.tsx) / [parts.tsx](file:///d:/oral-video-studio/remotion/src/narrated/parts.tsx)：首幕 `HeroBackdropLayout` / `HeroSplitLayout` / `HeroMaskLayout` 及 `TitleBar` 的标题与主体卡片在第 0 帧也从 `fadeIn(frame, ...)` 淡入。
+- **实施要求**：
+  1. 在 `remotion/src/narrated/sceneMotion.tsx` 的 `MotionProvider` 增加 `isFirst?: boolean` 上下文与 `useIsFirstScene()` Hook，并由 [NarratedVideo.tsx](file:///d:/oral-video-studio/remotion/src/narrated/NarratedVideo.tsx) 传入 `isFirst={sceneIndex === 0}`；
+  2. `SceneShell.tsx` 当 `isFirst === true` 时首帧直接全显（跳过 `opacity: 0` / `clipPath: 100%` 入场遮罩）；
+  3. `PhotoLayer` 与 `PlotGrid` 在 `useIsFirstScene() && start === 0` 时首帧 `appear = 1`（保留 Ken Burns / pan / parallax 镜头微动）；
+  4. 首幕 Hook 变体（`hero-backdrop` / `hero-split` / `hero-mask`）与 `TitleBar` 在 `useIsFirstScene()` 为 `true` 时第 0 帧主图、主标题与核心装饰完整呈现，**直接具备封面构图可用性**；
+  5. 在 [pipeline/qa-checks.mjs](file:///d:/oral-video-studio/pipeline/qa-checks.mjs) / [pipeline/06_qa.mjs](file:///d:/oral-video-studio/pipeline/06_qa.mjs) 增加**首帧可用性校验**（检测第 0 帧非全黑/有有效画面亮度，并顺手导出 `cover-frame0.jpg` 供快速目视或直接作临时封面）。
+
+### M1.6.2 审图前置 + 修复 `media.review.json` 换图与缓存失效
+- 调整 [SKILL.md](file:///d:/oral-video-studio/SKILL.md) 全自动 SOP 顺序：`apply-contracts` 后立即执行 `inspect-media`（多模态审图核查跑题/错人/撞图），修补完再 `enqueue` 渲染，避免成片跑完才返工；
+- 修复 [pipeline/01_storyboard.mjs](file:///d:/oral-video-studio/pipeline/01_storyboard.mjs) 对 `media.review.json` 的处理：同时支持 `action: "replace"` 与 `action: "reject"`；当 `replace` 修改了 `newQuery` 但未换 `photoKey` 时，自动失效旧缓存或派生新 `photoKey`，确保强制重新抓图而非命中旧图缓存。
+
+### M1.6.3 审片打回（`review.json`）自动消警闭环
+- 当 Agent 修复被拒剧集并重新成功完成入队渲染（或通过新增 `agent/cli.mjs resolve-review --episode <id>`）后，自动将旧 `review.json` 标记 `resolved: true`，避免已修剧集永久滞留在 `pendingReviews`。
+
+### M1.6.4 首幕版式瑕疵修复与文档红线对齐
+- 修复 `terminal` 风格顶部 Masthead 长标题导致的右侧孤立 `]` 括号错位，以及 `pin-title` 模式下顶部主标与第 1 幕标题语义双重复问题；
+- 补全 [SKILL.md](file:///d:/oral-video-studio/SKILL.md#L73-L74) 缺失的 `<STUDIO_ROOT>\` 前缀，并标明 6 大契约当前生效状态（`plan` / `motion` / `mediaReview` / `publish` 生效，`scriptReview` / `qaAction` 预留至后续阶段消费）。
+
+### M1.6.5 M1 最终收口验收
+- 补齐上述修正的专项单元测试（含首帧非黑校验、`media.review` 缓存穿透、`review` 消警）；
+- 真机使用**自定义频道（非 `default`）**连续入队 3 篇文案跑通全自动出片，并人工抽取 3 条成片第 0 帧确认可直接作为封面。

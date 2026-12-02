@@ -3,7 +3,16 @@ import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { useStyle } from "../components/StyleContext";
 import type { SceneData } from "../types";
 import { countUp, cue, fadeIn } from "./motion";
-import { focalProfile, motionSpeed, useSceneFocal, useSceneMotion, useScenePace } from "./sceneMotion";
+import {
+  focalProfile,
+  motionSpeed,
+  titlesOverlap,
+  useIsFirstScene,
+  useMastheadInfo,
+  useSceneFocal,
+  useSceneMotion,
+  useScenePace,
+} from "./sceneMotion";
 import {
   AbstractTexture,
   Body,
@@ -1103,6 +1112,7 @@ export const ClosingMinimalLayout: React.FC<{ scene: SceneData }> = ({ scene }) 
 
 export const HeroSplitLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
   const { frame, dur, cueAt } = useTiming(scene);
+  const isFirst = useIsFirstScene();
   const { palette, look } = useStyle();
   const box = useSafeBox();
   const lead = strip(scene.number || scene.emphasis?.[0] || scene.bullets[0] || scene.title);
@@ -1132,7 +1142,7 @@ export const HeroSplitLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
                 lineHeight: 1.18,
                 fontWeight: 900,
                 color: palette.accent,
-                opacity: fadeIn(frame, 14, dur(18)),
+                opacity: isFirst ? 1 : fadeIn(frame, 14, dur(18)),
                 overflowWrap: "anywhere",
               }}
             >
@@ -1141,7 +1151,7 @@ export const HeroSplitLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
           </div>
           <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
             {rest.map((text, i) => {
-              const itemEnter = fadeIn(frame, cueAt(i, 30 + i * 8), dur(16));
+              const itemEnter = isFirst ? 1 : fadeIn(frame, cueAt(i, 30 + i * 8), dur(16));
               return (
                 <div
                   key={`${text}-${i}`}
@@ -1167,15 +1177,18 @@ export const HeroSplitLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
 
 export const HeroBackdropLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
   const { frame, dur } = useTiming(scene);
+  const isFirst = useIsFirstScene();
+  const masthead = useMastheadInfo();
   const { palette, look } = useStyle();
   const box = useSafeBox();
   const shownItems = itemsOf(scene).slice(0, 2);
+  const hideDuplicateHeroTitle = isFirst && masthead.pinMasthead && titlesOverlap(scene.title, masthead.mastheadTitle);
   const titleFit = fitTitleBlock(scene.title, {
     width: box.width,
-    maxHeight: 320,
-    maxSize: 82,
-    minSize: 52,
-    hardMinSize: 30,
+    maxHeight: 360,
+    maxSize: 108,
+    minSize: 60,
+    hardMinSize: 34,
     lineHeight: 1.18,
     letterSpacing: look.titleTracking,
     maxLines: 3,
@@ -1184,7 +1197,7 @@ export const HeroBackdropLayout: React.FC<{ scene: SceneData }> = ({ scene }) =>
   });
   const ds = densityScale(shownItems, zoneHeightOf(box, false));
   const availW = Math.max(360, box.width - 42);
-  const enter = fadeIn(frame, 8, dur(22));
+  const enter = isFirst ? 1 : fadeIn(frame, 8, dur(22));
   return (
     <>
       {scene.photo ? (
@@ -1215,31 +1228,33 @@ export const HeroBackdropLayout: React.FC<{ scene: SceneData }> = ({ scene }) =>
               {scene.barTitle || scene.kicker}
             </div>
           </div>
-          <div
-            style={{
-              fontFamily: look.displayFont,
-              fontSize: titleFit.size,
-              lineHeight: 1.18,
-              fontWeight: 900,
-              color: palette.ink,
-              letterSpacing: look.titleTracking,
-              textShadow: "0 6px 30px rgba(0,0,0,0.55)",
-            }}
-          >
-            {titleFit.lines.map((row, idx) => (
-              <div key={idx} style={{ overflowWrap: "anywhere" }}>
-                {row}
-              </div>
-            ))}
-          </div>
+          {hideDuplicateHeroTitle ? null : (
+            <div
+              style={{
+                fontFamily: look.displayFont,
+                fontSize: titleFit.size,
+                lineHeight: 1.18,
+                fontWeight: 900,
+                color: palette.ink,
+                letterSpacing: look.titleTracking,
+                textShadow: "0 6px 30px rgba(0,0,0,0.55)",
+              }}
+            >
+              {titleFit.lines.map((row, idx) => (
+                <div key={idx} style={{ overflowWrap: "anywhere" }}>
+                  {row}
+                </div>
+              ))}
+            </div>
+          )}
           <div style={{ width: 96, height: 4, background: palette.accent, margin: "24px 0" }} />
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {shownItems.map((text, i) => {
-              const itemEnter = fadeIn(frame, 26 + i * 10, dur(18));
+              const itemEnter = isFirst ? 1 : fadeIn(frame, 26 + i * 10, dur(18));
               const bodySize = Math.round(
                 (i === 0
-                  ? fitTextSize(text, 44, 52, availW, 2, 34)
-                  : fitTextSize(text, 40, 46, availW, 2, 32)) * ds,
+                  ? fitTextSize(text, 38, 44, availW, 2, 30)
+                  : fitTextSize(text, 34, 40, availW, 2, 28)) * ds,
               );
               return (
                 <div
@@ -1268,13 +1283,14 @@ export const HeroBackdropLayout: React.FC<{ scene: SceneData }> = ({ scene }) =>
 
 export const HeroMaskLayout: React.FC<{ scene: SceneData }> = ({ scene }) => {
   const { frame, dur } = useTiming(scene);
+  const isFirst = useIsFirstScene();
   const { palette, look } = useStyle();
   const box = useSafeBox();
   const cm = canvasMetrics(box.canvasW, box.canvasH);
   const keyword = strip((scene.emphasis && scene.emphasis[0]) || scene.barTitle || scene.title);
   const support = scene.bullets[0] || scene.lines[0] || strip(scene.title);
   const keywordSize = fitTextSize(keyword, 56, 132, box.width, 1, 36);
-  const enter = fadeIn(frame, 10, dur(24));
+  const enter = isFirst ? 1 : fadeIn(frame, 10, dur(24));
   const bandTop = Math.round(cm.height * (660 / 1920));
   const bandH = Math.round(cm.height * (280 / 1920));
   const keyTop = Math.round(cm.height * (590 / 1920));
@@ -1622,10 +1638,10 @@ export const LocationFullLayout: React.FC<{ scene: SceneData }> = ({ scene }) =>
   const items = itemsOf(scene).slice(0, 2);
   const titleFit = fitTitleBlock(scene.title, {
     width: box.width,
-    maxHeight: 240,
-    maxSize: 62,
-    minSize: 44,
-    hardMinSize: 28,
+    maxHeight: 280,
+    maxSize: 84,
+    minSize: 52,
+    hardMinSize: 30,
     lineHeight: 1.2,
     letterSpacing: look.titleTracking,
     maxLines: 3,

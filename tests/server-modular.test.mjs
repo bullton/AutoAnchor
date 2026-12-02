@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createAppServer } from "../server.mjs";
 import { state } from "../server/context.mjs";
 import { resetStoryboardArtifacts } from "../server/services/plan-motion.mjs";
+import { createEpisode } from "../pipeline/episodes.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -361,5 +362,47 @@ test("POST /api/storyboard/reset rejects with 409 while a job is running", async
     assert.match(data.error || "", /正在生成/);
   } finally {
     state.activeJob = prevJob;
+  }
+});
+
+test("media routes serve episode final.mp4 Range 206 and cover-frame0.jpg via both /media/episode and /media/run", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-ep-media-"));
+  const prevEpisodesDir = process.env.OD_EPISODES_DIR;
+  try {
+    process.env.OD_EPISODES_DIR = tmp;
+    const created = createEpisode({
+      channelId: "default",
+      episodeId: "ep-media-check",
+      script: "第一句测试。\n第二句测试。",
+      dir: tmp,
+    });
+    const fakeMp4 = Buffer.from("0123456789abcdef");
+    fs.writeFileSync(path.join(created.paths.artifactsDir, "final.mp4"), fakeMp4);
+    fs.writeFileSync(path.join(created.paths.artifactsDir, "cover-frame0.jpg"), Buffer.from("jpeg-cover"));
+
+    const server = createAppServer();
+    const epRange = await dispatch(server, "GET", "/media/episode/default/ep-media-check/final.mp4", {
+      headers: { range: "bytes=0-3" },
+    });
+    assert.equal(epRange.status, 206);
+    assert.equal(epRange.headers["content-type"], "video/mp4");
+    assert.equal(epRange.headers["content-range"], `bytes 0-3/${fakeMp4.length}`);
+    assert.equal(epRange.body.toString("utf8"), "0123");
+
+    const runRange = await dispatch(server, "GET", "/media/run/ep-media-check-20261202-215010/final.mp4", {
+      headers: { range: "bytes=0-3" },
+    });
+    assert.equal(runRange.status, 206);
+    assert.equal(runRange.headers["content-type"], "video/mp4");
+    assert.equal(runRange.headers["content-range"], `bytes 0-3/${fakeMp4.length}`);
+    assert.equal(runRange.body.toString("utf8"), "0123");
+
+    const coverRes = await dispatch(server, "GET", "/media/run/ep-media-check-20261202-215010/cover-frame0.jpg");
+    assert.equal(coverRes.status, 200);
+    assert.equal(coverRes.headers["content-type"], "image/jpeg");
+  } finally {
+    if (prevEpisodesDir === undefined) delete process.env.OD_EPISODES_DIR;
+    else process.env.OD_EPISODES_DIR = prevEpisodesDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

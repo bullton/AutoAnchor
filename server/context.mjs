@@ -546,8 +546,9 @@ export function serveFile(req, res, file, download = false) {
     const match = range.match(/bytes=(\d*)-(\d*)/);
     if (match) {
       const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Number(match[2]) : stat.size - 1;
-      if (start >= stat.size) {
+      const rawEnd = match[2] ? Number(match[2]) : stat.size - 1;
+      const end = Math.min(stat.size - 1, rawEnd);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= stat.size || start > end) {
         res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
         res.end();
         return;

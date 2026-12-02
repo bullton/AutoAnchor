@@ -11,6 +11,7 @@ function arg(name, fallback = "") {
 const videoPath = path.resolve(arg("video", files.finalVideo));
 const reportPath = path.resolve(arg("out", files.qaReport));
 const contactSheetPath = path.resolve(arg("sheet", files.qaContactSheet));
+const coverFramePath = path.resolve(arg("cover", path.join(path.dirname(reportPath), "cover-frame0.jpg")));
 const strict = process.argv.includes("--strict");
 
 if (!fs.existsSync(videoPath)) {
@@ -42,6 +43,7 @@ const report = runVideoQa({
   videoPath,
   reportPath,
   contactSheetPath,
+  coverFramePath,
   ffmpegBin: paths.ffmpeg || "ffmpeg",
   ffprobeBin: paths.ffprobe || "ffprobe",
   expectedSpec,

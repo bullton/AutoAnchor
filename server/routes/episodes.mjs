@@ -20,6 +20,7 @@ import {
   deleteEpisode,
   getEpisode,
   listEpisodes,
+  resolveEpisodeReview,
   saveEpisodeReview,
   updateEpisode,
 } from "../../pipeline/episodes.mjs";
@@ -331,6 +332,25 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
       const result = saveEpisodeReview(epReviewMatch[1], body, { channelId });
       broadcast("episode", result.episode);
       sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const code = /不存在/.test(err?.message || "") ? 404 : 400;
+      sendJson(res, code, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  const epResolveMatch = pathname.match(/^\/api\/episodes\/([A-Za-z0-9_-]+)\/review\/resolve$/);
+  if (epResolveMatch && req.method === "POST") {
+    const channelId = url.searchParams.get("channel") || "";
+    const body = await readBody(req);
+    try {
+      const result = resolveEpisodeReview(epResolveMatch[1], {
+        channelId,
+        note: body?.note || "",
+        runId: body?.runId || "",
+      });
+      if (result.episode) broadcast("episode", result.episode);
+      sendJson(res, 200, result);
     } catch (err) {
       const code = /不存在/.test(err?.message || "") ? 404 : 400;
       sendJson(res, code, { error: err?.message || String(err) });

@@ -216,12 +216,72 @@ export function generateContactSheet(
 /**
  * Evaluate probed metrics into structured QA checks and overall status (`pass` | `warn` | `fail`).
  */
+export function parseFrameLumaStats(text) {
+  const src = String(text || "");
+  const avgMatch = src.match(/lavfi\.signalstats\.YAVG=([\d.]+)/);
+  const maxMatch = src.match(/lavfi\.signalstats\.YMAX=([\d.]+)/);
+  const yavg = avgMatch ? Number(avgMatch[1]) : null;
+  const ymax = maxMatch ? Number(maxMatch[1]) : null;
+  return {
+    yavg: Number.isFinite(yavg) ? Math.round(yavg * 100) / 100 : null,
+    ymax: Number.isFinite(ymax) ? Math.round(ymax * 100) / 100 : null,
+  };
+}
+
+/**
+ * Extract frame 0 (`cover-frame0.jpg`) and measure its luminance via FFmpeg `signalstats`.
+ */
+export function inspectFirstFrame(ffmpegBin, videoPath, coverPath = "") {
+  const bin = ffmpegBin || "ffmpeg";
+  if (coverPath) fs.mkdirSync(path.dirname(coverPath), { recursive: true });
+  const args = coverPath
+    ? [
+        "-y",
+        "-hide_banner",
+        "-i",
+        videoPath,
+        "-vf",
+        "signalstats,metadata=print:file=-",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "2",
+        coverPath,
+      ]
+    : [
+        "-hide_banner",
+        "-i",
+        videoPath,
+        "-vf",
+        "signalstats,metadata=print:file=-",
+        "-frames:v",
+        "1",
+        "-f",
+        "null",
+        "-",
+      ];
+  const res = spawnSync(bin, args, { encoding: "utf8", windowsHide: true, timeout: 60000 });
+  const luma = parseFrameLumaStats(`${res.stdout || ""}\n${res.stderr || ""}`);
+  const fileOk = coverPath
+    ? !res.error && res.status === 0 && fs.existsSync(coverPath) && fs.statSync(coverPath).size > 0
+    : !res.error && res.status === 0;
+  return {
+    ok: fileOk,
+    path: coverPath || "",
+    size: fileOk && coverPath ? fs.statSync(coverPath).size : 0,
+    yavg: luma.yavg,
+    ymax: luma.ymax,
+    error: fileOk ? "" : (res.stderr?.trim() || res.error?.message || `首帧提取失败 (${res.status})`),
+  };
+}
+
 export function evaluateQaReport({
   videoPath = "",
   probe,
   blackIntervals = [],
   loudness = null,
   contactSheet = null,
+  firstFrame = null,
   expectedSpec = null,
   props = null,
 } = {}) {
@@ -304,6 +364,30 @@ export function evaluateQaReport({
     visualReview = audit.visualReview;
   }
 
+  // 7. First-frame usability check (cover-frame0.jpg)
+  if (firstFrame) {
+    const yavg = Number.isFinite(firstFrame.yavg) ? Number(firstFrame.yavg) : null;
+    const ymax = Number.isFinite(firstFrame.ymax) ? Number(firstFrame.ymax) : null;
+    let firstStatus = "pass";
+    let firstDetail = "";
+    if (!firstFrame.ok && yavg === null) {
+      firstStatus = "warn";
+      firstDetail = firstFrame.error || "首帧提取失败";
+    } else if (yavg !== null && yavg < 18 && (ymax === null || ymax < 40)) {
+      firstStatus = "fail";
+      firstDetail = `第 0 帧全黑（YAVG ${yavg.toFixed(1)}, YMAX ${ymax ?? "?"}），不可用作封面`;
+    } else if (!firstFrame.ok || (yavg !== null && yavg < 26)) {
+      firstStatus = "warn";
+      firstDetail = !firstFrame.ok
+        ? firstFrame.error || "封面图未写出"
+        : `第 0 帧偏暗（YAVG ${yavg.toFixed(1)}）`;
+    } else {
+      const label = firstFrame.path ? `${path.basename(firstFrame.path)} ` : "";
+      firstDetail = yavg !== null ? `${label}(YAVG ${yavg.toFixed(1)})` : `${label}已提取`;
+    }
+    checks.push({ id: "first-frame", name: "首帧封面可用性", status: firstStatus, detail: firstDetail });
+  }
+
   const hasFail = checks.some((c) => c.status === "fail");
   const hasWarn = checks.some((c) => c.status === "warn");
   const status = hasFail ? "fail" : hasWarn ? "warn" : "pass";
@@ -331,9 +415,11 @@ export function evaluateQaReport({
       integratedLufs: lufs,
       truePeakDbtp: tp,
       blackCount: blackIntervals.length,
+      ...(firstFrame ? { firstFrameYavg: firstFrame.yavg ?? null } : {}),
     },
     blackIntervals,
     contactSheet: sheetOk ? path.basename(contactSheet.path) : null,
+    ...(firstFrame?.ok && firstFrame.path ? { coverFrame: path.basename(firstFrame.path) } : {}),
     ...(visualReview ? { visualReview } : {}),
     checks,
   };
@@ -346,6 +432,7 @@ export function runVideoQa({
   videoPath,
   reportPath,
   contactSheetPath,
+  coverFramePath = "",
   ffmpegBin = "ffmpeg",
   ffprobeBin = "ffprobe",
   expectedSpec = null,
@@ -358,6 +445,7 @@ export function runVideoQa({
   const contactSheet = contactSheetPath
     ? generateContactSheet(ffmpegBin, videoPath, contactSheetPath, { duration: probe.duration })
     : { ok: false, error: "未指定拼图路径" };
+  const firstFrame = coverFramePath ? inspectFirstFrame(ffmpegBin, videoPath, coverFramePath) : null;
 
   const report = evaluateQaReport({
     videoPath,
@@ -365,6 +453,7 @@ export function runVideoQa({
     blackIntervals,
     loudness,
     contactSheet,
+    firstFrame,
     expectedSpec,
     props,
   });

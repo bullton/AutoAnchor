@@ -16,6 +16,7 @@ export function printUsage(stdout = process.stdout) {
   enqueue           --episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]
   queue-status      [--episode <id>]
   inspect-qa        --episode <id>
+  resolve-review    --episode <id> [--note <str>]
 
 通用参数:
   --server <url>             指定服务地址（默认 OD_UI_URL 或 http://127.0.0.1:4310）
@@ -292,6 +293,17 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       const episodeId = arg("episode");
       if (!episodeId) throw new Error("请提供 --episode <id>");
       emit(await request(`/api/episodes/${encodeURIComponent(episodeId)}/qa`));
+      return 0;
+    }
+
+    if (command === "resolve-review") {
+      const episodeId = arg("episode");
+      if (!episodeId) throw new Error("请提供 --episode <id>");
+      const res = await request(`/api/episodes/${encodeURIComponent(episodeId)}/review/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ note: arg("note") }),
+      });
+      emit(res);
       return 0;
     }
 

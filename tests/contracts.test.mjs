@@ -359,3 +359,33 @@ test("external motion.plan.v1 injection and OD_RUNTIME_MODE=agent skip built-in 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("frame-0 cover rendering invariants and Masthead corner bracket alignment stay intact", () => {
+  const sceneMotion = read("remotion/src/narrated/sceneMotion.tsx");
+  const sceneShell = read("remotion/src/narrated/SceneShell.tsx");
+  const parts = read("remotion/src/narrated/parts.tsx");
+  const variants = read("remotion/src/narrated/variants.tsx");
+  const masthead = read("remotion/src/narrated/Masthead.tsx");
+  const tokens = read("remotion/src/narrated/tokens.ts");
+  const appJs = read("app.js");
+
+  assert.match(sceneMotion, /useIsFirstScene/);
+  assert.match(sceneMotion, /useMastheadInfo/);
+  assert.match(sceneMotion, /titlesOverlap/);
+  assert.match(sceneShell, /const inO = isFirst/);
+  assert.match(parts, /useIsFirstScene\(\)/);
+  assert.match(variants, /useIsFirstScene\(\)/);
+  assert.equal(/&#93;/.test(masthead), false, "Masthead.tsx must render CSS border bracket instead of raw &#93;");
+
+  // Top safe margin & Masthead vs TitleBar visual hierarchy
+  const mTopMatch = tokens.match(/mastheadTop:\s*isDefault\s*\?\s*(\d+)/);
+  const tbTopMatch = tokens.match(/const titleBarTop\s*=\s*isDefault\s*\?\s*(\d+)/);
+  const mMaxMatch = tokens.match(/mastheadMaxSize:\s*isDefault\s*\?\s*(\d+)/);
+  const tbMaxMatch = parts.match(/fitTitleBlock\(title \|\| ""[\s\S]*?maxSize:\s*Math\.round\((\d+)/);
+  assert.ok(mTopMatch && Number(mTopMatch[1]) >= 140, `Expected mastheadTop >= 140 for safe top space, got ${mTopMatch?.[1]}`);
+  assert.ok(tbTopMatch && Number(tbTopMatch[1]) >= 450, `Expected titleBarTop >= 450 to clear Masthead, got ${tbTopMatch?.[1]}`);
+  assert.ok(mMaxMatch && Number(mMaxMatch[1]) >= 148, `Expected mastheadMaxSize >= 148, got ${mMaxMatch?.[1]}`);
+  assert.ok(tbMaxMatch && Number(tbMaxMatch[1]) <= 54, `Expected TitleBar maxSize <= 54 for clear hierarchy vs Masthead, got ${tbMaxMatch?.[1]}`);
+  assert.match(appJs, /mastheadTop:\s*isDefault\s*\?\s*148/);
+  assert.match(appJs, /mastheadMaxSize:\s*isDefault\s*\?\s*152/);
+});

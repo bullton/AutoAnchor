@@ -309,6 +309,29 @@ test("agent/cli.mjs completes dual-mode Agent SOP across 3 isolated episodes wit
       assert.equal(qaRes.status, 0, qaRes.stdout);
       const qa = JSON.parse(qaRes.stdout.trim());
       assert.equal(qa.status, "planned");
+
+      if (i === 1) {
+        const fetchFn = createServerFetch(server);
+        await fetchFn(`${serverUrl}/api/episodes/ep-cli-1/review`, {
+          method: "POST",
+          body: JSON.stringify({ decision: "reject", summary: "需要重调", sceneComments: [{ sceneId: "sc01", reason: "换图" }] }),
+        });
+        const resolveRes = await execCli(server, [
+          "resolve-review",
+          "--episode",
+          "ep-cli-1",
+          "--note",
+          "已修补完成",
+          "--server",
+          serverUrl,
+          "--no-start-server",
+        ]);
+        assert.equal(resolveRes.status, 0, resolveRes.stdout);
+        const resolved = JSON.parse(resolveRes.stdout.trim());
+        assert.equal(resolved.ok, true);
+        assert.equal(resolved.resolved, true);
+        assert.equal(resolved.review.resolved, true);
+      }
     }
 
     // 3. queue-status check

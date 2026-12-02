@@ -325,3 +325,64 @@ export function refineScenePhotoQueries(
   }
   return scenes;
 }
+
+function bustPhotoKey(prevKey, queryOrSeed, tag = "r") {
+  const raw = String(prevKey || "scene").trim();
+  const base = raw && raw !== "topic"
+    ? raw.replace(/-[rx][a-f0-9]{6}$/, "").replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 32) || "scene"
+    : "scene";
+  const digest = crypto.createHash("sha1").update(String(queryOrSeed || prevKey || Date.now())).digest("hex").slice(0, 6);
+  return `${base}-${tag}${digest}`;
+}
+
+/**
+ * 将 `media.review.json` 中的 `replace` / `reject` 复核指令应用到分镜列表：
+ * - 支持 `replace`（更换 `newQuery`、`photoKey` 或指定本地图 `localPath`）与 `reject`（废除旧图并重派生检索 Key）；
+ * - 当更换了 `newQuery` 但未显式提供新 `photoKey` 时，自动生成带指纹后缀的 `photoKey` 以穿透旧图磁盘缓存。
+ */
+export function applyMediaReviewOverrides(scenes, mediaReview, { scriptHash = "" } = {}) {
+  if (!Array.isArray(scenes) || !mediaReview || typeof mediaReview !== "object") return scenes;
+  if (scriptHash && mediaReview.scriptHash && mediaReview.scriptHash !== scriptHash) return scenes;
+  const list = Array.isArray(mediaReview.overrides) ? mediaReview.overrides : [];
+  for (const ov of list) {
+    if (!ov || typeof ov !== "object") continue;
+    const action = String(ov.action || "");
+    if (action !== "replace" && action !== "reject") continue;
+    const scene = scenes.find((s) => s.id === ov.sceneId);
+    if (!scene) continue;
+    const oldKey = String(scene.photoKey || "").trim();
+
+    if (action === "replace") {
+      if (ov.localPath) {
+        scene.localPhotoPath = ov.localPath;
+        scene.photoSource = "material";
+        continue;
+      }
+      if (ov.newQuery) {
+        scene.photoQuery = ov.newQuery;
+        scene._explicitPhotoQuery = true;
+        scene.wikiTitle = "";
+      }
+      if (ov.photoKey && ov.photoKey !== oldKey) {
+        scene.photoKey = ov.photoKey;
+      } else if (ov.newQuery) {
+        scene.photoKey = bustPhotoKey(oldKey, ov.newQuery, "r");
+      }
+      scene.photoSource = "network";
+      delete scene.localPhotoPath;
+    } else if (action === "reject") {
+      scene.photoSource = "network";
+      delete scene.localPhotoPath;
+      scene.wikiTitle = "";
+      if (ov.newQuery) {
+        scene.photoQuery = ov.newQuery;
+        scene._explicitPhotoQuery = true;
+      }
+      scene.photoKey =
+        ov.photoKey && ov.photoKey !== oldKey
+          ? ov.photoKey
+          : bustPhotoKey(oldKey, `${ov.newQuery || scene.photoQuery || scene.title || scene.id}|reject`, "x");
+    }
+  }
+  return scenes;
+}

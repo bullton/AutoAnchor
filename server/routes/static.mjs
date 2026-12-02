@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import path from "node:path";
+import { getEpisode } from "../../pipeline/episodes.mjs";
 import { episodePaths } from "../../pipeline/episodes.mjs";
 import {
   AVATAR_DIR,
@@ -11,6 +13,7 @@ import {
   safeFile,
   sendJson,
   serveFile,
+  state,
 } from "../context.mjs";
 
 const RUN_MEDIA_FILES = new Set([
@@ -24,8 +27,27 @@ const RUN_MEDIA_FILES = new Set([
   "slides.json",
   "qa-report.json",
   "qa-contact-sheet.jpg",
+  "cover-frame0.jpg",
   "run.log",
 ]);
+
+export function resolveRunDir(runId) {
+  const id = String(runId || "").trim();
+  if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return "";
+  const direct = path.join(RUNS_DIR, id);
+  if (fs.existsSync(direct)) return direct;
+  if (state.currentJob?.id === id && state.currentJob.dir && fs.existsSync(state.currentJob.dir)) {
+    return state.currentJob.dir;
+  }
+  const candidate = id.replace(/-\d{8}-\d{6}$/, "");
+  if (candidate) {
+    const detail = getEpisode(candidate);
+    if (detail?.paths?.artifactsDir && fs.existsSync(detail.paths.artifactsDir)) {
+      return detail.paths.artifactsDir;
+    }
+  }
+  return "";
+}
 
 const STATIC_MAP = {
   "/": "index.html",
@@ -45,13 +67,21 @@ const STATIC_MAP = {
 };
 
 export async function handleStaticRoutes(req, res, { pathname, url }) {
-  const mediaMatch = pathname.match(/^\/media\/run\/([A-Za-z0-9-]+)\/([^/]+)$/);
+  const mediaMatch = pathname.match(/^\/media\/run\/([A-Za-z0-9_-]+)\/([^/]+)$/);
   if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
     if (!RUN_MEDIA_FILES.has(mediaMatch[2])) {
       sendJson(res, 404, { error: "文件不可用" });
       return true;
     }
-    const file = safeFile(path.join(RUNS_DIR, mediaMatch[1]), mediaMatch[2]);
+    const dir = resolveRunDir(mediaMatch[1]);
+    let file = dir ? safeFile(dir, mediaMatch[2]) : null;
+    if (!file) {
+      const candidate = mediaMatch[1].replace(/-\d{8}-\d{6}$/, "");
+      const detail = candidate ? getEpisode(candidate) : null;
+      if (detail?.paths?.deliverablesDir) {
+        file = safeFile(detail.paths.deliverablesDir, mediaMatch[2]);
+      }
+    }
     if (!file) {
       sendJson(res, 404, { error: "文件不存在" });
       return true;

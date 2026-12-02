@@ -20,6 +20,7 @@ import {
   getEpisode,
   hashScriptText,
   listEpisodes,
+  resolveEpisodeReview,
   saveEpisodeReview,
   syncEpisodeDeliverables,
   updateEpisode,
@@ -164,15 +165,16 @@ test("episodes: create, list, update, review workflow, and deliverables packagin
     fs.writeFileSync(path.join(created.paths.artifactsDir, "final.mp4"), "fake-mp4", "utf8");
     fs.writeFileSync(path.join(created.paths.artifactsDir, "subtitles.srt"), "1\n00:00:00,000 --> 00:00:01,000\nHi\n", "utf8");
     fs.writeFileSync(path.join(created.paths.artifactsDir, "qa-report.json"), "{\"status\":\"pass\"}", "utf8");
+    fs.writeFileSync(path.join(created.paths.artifactsDir, "cover-frame0.jpg"), "fake-cover", "utf8");
     fs.writeFileSync(path.join(created.paths.contractsDir, "publish.json"), "{\"version\":\"publish.pack.v1\"}", "utf8");
 
     const copied = syncEpisodeDeliverables("ep-test-01", { dir: epDir });
-    assert.deepEqual(copied, ["final.mp4", "subtitles.srt", "qa-report.json", "publish.json"]);
+    assert.deepEqual(copied, ["final.mp4", "subtitles.srt", "qa-report.json", "cover-frame0.jpg", "publish.json"]);
     for (const fileName of copied) {
       assert.ok(fs.existsSync(path.join(extWs, "deliverables", fileName)), `Expected mirrored ${fileName}`);
     }
 
-    // Reject moves back to planned, approve moves to ready
+    // Reject moves back to planned, then resolveEpisodeReview clears pending flag
     const rejected = saveEpisodeReview(
       "ep-test-01",
       {
@@ -185,11 +187,15 @@ test("episodes: create, list, update, review workflow, and deliverables packagin
     assert.equal(rejected.episode.status, "planned");
     assert.equal(listEpisodes({ dir: epDir })[0].reviewPending, true);
 
+    const resolved = resolveEpisodeReview("ep-test-01", { dir: epDir, note: "已重渲修复" });
+    assert.equal(resolved.resolved, true);
+    assert.equal(listEpisodes({ dir: epDir })[0].reviewPending, false);
+
     const approved = saveEpisodeReview("ep-test-01", { decision: "approve", summary: "通过" }, { dir: epDir });
     assert.equal(approved.episode.status, "ready");
 
     const detail = getEpisode("ep-test-01", { dir: epDir });
-    assert.equal(detail.deliverables.length, 4);
+    assert.equal(detail.deliverables.length, 5);
     assert.equal(detail.review.decision, "approve");
 
     deleteEpisode("ep-test-01", { dir: epDir });

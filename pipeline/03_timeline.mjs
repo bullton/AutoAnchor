@@ -87,6 +87,7 @@ const missingPhotos = new Set();
 // ---------- AI 指定了检索词但本地没有图时，自动补齐 ----------
 const fetchRequests = [];
 for (const scene of slidesPayload.scenes || []) {
+  if (scene.localPhotoPath) continue;
   const key = scene.photoKey;
   if (!key || key === "topic") continue;
   if (fetchRequests.some((item) => item.key === key)) continue;
@@ -221,6 +222,8 @@ const scenes = scenesPlan.map((scene, sceneIndex) => {
   const photo = resolvePhoto(scene.photoKey, {
     photoDir,
     photoOut,
+    root: paths.root,
+    localPath: scene.localPhotoPath,
     manifest: photoManifest,
     onCredit: (credit) => usedCredits.push(credit),
     onMissing: (key) => missingPhotos.add(key),
