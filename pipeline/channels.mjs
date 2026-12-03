@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ASPECT_RATIOS, PHOTO_ORIENTATIONS, ROOT } from "./config.mjs";
+import { BGM_MOODS } from "./bgm.mjs";
 import { BUILTIN_STYLE_IDS } from "./style-packs.mjs";
 
 export const CHANNEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
@@ -9,6 +10,8 @@ const PROVIDERS = new Set(["voicestudio", "local3", "cosyvoice", "indextts", "ka
 const MASTHEAD_MODES = new Set(["first", "pin-title", "pin-all"]);
 const MOTIONS = new Set(["light", "standard", "strong"]);
 const DH_VARIANTS = new Set(["closeup", "fullbody", "auto"]);
+const DH_PROVIDERS = new Set(["auto", "autodl-pro", "kaggle-latentsync"]);
+const DH_SEGMENT_MODES = new Set(["full", "active-scenes"]);
 const SAFE_ZONES = new Set(["tri-platform", "douyin", "wechat_channels", "xiaohongshu", "none"]);
 
 const SECRET_KEY_RE = /(api.?key|token|secret|password|credential)/i;
@@ -37,10 +40,18 @@ export const DEFAULT_CHANNEL = {
   },
   digitalHuman: {
     enabled: false,
+    provider: "auto",
     reference: "",
     variant: "closeup",
+    segmentMode: "full",
   },
   safeZone: "tri-platform",
+  bgm: {
+    enabled: true,
+    mood: "auto",
+    volumeDb: -16,
+    duckDb: 16,
+  },
   pronunciationDict: {},
   promptRules: {
     global: "",
@@ -123,6 +134,7 @@ export function normalizeChannel(raw = {}, { fallbackId = "" } = {}) {
 
   const vp = src.voiceProfile && typeof src.voiceProfile === "object" ? src.voiceProfile : {};
   const dh = src.digitalHuman && typeof src.digitalHuman === "object" ? src.digitalHuman : {};
+  const bgmIn = src.bgm && typeof src.bgm === "object" ? src.bgm : {};
   const pr = src.promptRules && typeof src.promptRules === "object" ? src.promptRules : {};
 
   const dictIn = src.pronunciationDict && typeof src.pronunciationDict === "object" ? src.pronunciationDict : {};
@@ -156,10 +168,18 @@ export function normalizeChannel(raw = {}, { fallbackId = "" } = {}) {
     },
     digitalHuman: {
       enabled: dh.enabled === true,
+      provider: DH_PROVIDERS.has(String(dh.provider || "")) ? String(dh.provider) : "auto",
       reference: cleanRelativeRef(dh.reference),
       variant: DH_VARIANTS.has(String(dh.variant || "")) ? String(dh.variant) : "closeup",
+      segmentMode: DH_SEGMENT_MODES.has(String(dh.segmentMode || "")) ? String(dh.segmentMode) : "full",
     },
     safeZone: SAFE_ZONES.has(String(src.safeZone || "")) ? String(src.safeZone) : "tri-platform",
+    bgm: {
+      enabled: bgmIn.enabled !== false,
+      mood: BGM_MOODS.includes(String(bgmIn.mood || "").toLowerCase()) ? String(bgmIn.mood).toLowerCase() : "auto",
+      volumeDb: Math.round(clamp(bgmIn.volumeDb, -32, -6, -16) * 10) / 10,
+      duckDb: Math.round(clamp(bgmIn.duckDb, 10, 22, 16) * 10) / 10,
+    },
     pronunciationDict,
     promptRules: {
       global: String(pr.global || "").slice(0, 2400),

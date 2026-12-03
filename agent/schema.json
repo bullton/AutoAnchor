@@ -23,6 +23,35 @@
       "enum": ["9:16", "3:4", "16:9", "4:3", "1:1"],
       "description": "成片画幅比例：9:16 竖屏（默认）、3:4 竖屏、16:9 横屏、4:3 横屏、1:1 方形"
     },
+    "targets": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["9:16", "3:4", "16:9", "4:3", "1:1"] },
+      "description": "可选，一稿多发母版目标列表（如 [\"9:16\", \"3:4\"]）"
+    },
+    "safeZone": {
+      "type": "string",
+      "enum": ["none", "tri-platform", "douyin", "wechat_channels", "xiaohongshu"],
+      "description": "可选，字幕安全区避让策略"
+    },
+    "renderCovers": {
+      "type": "boolean",
+      "default": true,
+      "description": "可选，是否自动渲染三平台多规格封面 Still"
+    },
+    "bgm": {
+      "type": "object",
+      "description": "可选，BGM 轮换与人声闪避混音配置",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mood": { "type": "string", "enum": ["auto", "calm", "tech", "upbeat", "dramatic", "warm", "neutral"] },
+        "volumeDb": { "type": "number", "minimum": -32, "maximum": -6 },
+        "duckDb": { "type": "number", "minimum": 10, "maximum": 22 }
+      }
+    },
+    "pronunciationDict": {
+      "type": "object",
+      "description": "可选，多音字/专有名词读音替换词典（仅影响 TTS，不改字幕）"
+    },
     "photoOrientation": {
       "type": "string",
       "enum": ["match", "portrait", "landscape", "any"],
@@ -58,9 +87,11 @@
     "layout": { "type": "object", "description": "可选，头像布局覆盖" },
     "digitalHuman": {
       "type": "object",
-      "description": "可选，Kaggle LatentSync 数字人阶段；开启后自动把布局切到 video",
+      "description": "可选，数字人生成阶段（AutoDL Pro HeyGem 或 Kaggle LatentSync）；开启后自动把布局切到 video",
       "properties": {
         "enabled": { "type": "boolean" },
+        "provider": { "type": "string", "enum": ["auto", "autodl-pro", "kaggle-latentsync"] },
+        "segmentMode": { "type": "string", "enum": ["full", "active-scenes"] },
         "reference": { "type": "string", "description": "项目内参考视频路径，例如 assets/avatar/ref.mp4" },
         "variant": { "type": "string", "enum": ["closeup", "fullbody", "auto"] },
         "maxSide": { "type": "number", "minimum": 480, "maximum": 2160 },

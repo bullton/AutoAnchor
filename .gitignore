@@ -68,3 +68,8 @@ pipeline/ai.json
 episodes/
 deliverables/
 output/queue.json
+
+# Optional BGM audio library (keep templates only)
+assets/bgm/*
+!assets/bgm/.gitkeep
+!assets/bgm/catalog.example.json

@@ -2,14 +2,51 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { paths, ROOT } from "./config.mjs";
+import { getChannel } from "./channels.mjs";
 import { mergeTtsConfig, privatePaths, venvPython } from "./private.mjs";
 
 const outDir = process.env.OD_OUTPUT_DIR
   ? path.resolve(ROOT, process.env.OD_OUTPUT_DIR)
   : paths.output;
 fs.mkdirSync(outDir, { recursive: true });
+
+function resolvePronunciationDict() {
+  const dict = {};
+  let channelId = String(process.env.OD_CHANNEL_ID || "").trim();
+  if (!channelId && paths.episodeDir) {
+    try {
+      const ep = JSON.parse(fs.readFileSync(path.join(paths.episodeDir, "episode.json"), "utf8"));
+      channelId = String(ep?.channelId || "").trim();
+    } catch {}
+  }
+  const ch = getChannel(channelId || "default");
+  if (ch?.pronunciationDict && typeof ch.pronunciationDict === "object") {
+    Object.assign(dict, ch.pronunciationDict);
+  }
+  if (paths.episodeDir) {
+    const reviewFile = path.join(paths.episodeDir, "contracts", "script.review.json");
+    if (fs.existsSync(reviewFile)) {
+      try {
+        const review = JSON.parse(fs.readFileSync(reviewFile, "utf8"));
+        for (const entry of Array.isArray(review?.polyphones) ? review.polyphones : []) {
+          const w = String(entry?.word || "").trim();
+          const r = String(entry?.reading || "").trim();
+          if (w && r) dict[w] = r;
+        }
+      } catch {}
+    }
+  }
+  return dict;
+}
+
+const mergedTts = mergeTtsConfig();
+const pronDict = resolvePronunciationDict();
+if (Object.keys(pronDict).length) {
+  mergedTts.pronunciationDict = { ...(mergedTts.pronunciationDict || {}), ...pronDict };
+}
+
 const runtimeConfig = path.join(outDir, ".tts.config.json");
-fs.writeFileSync(runtimeConfig, JSON.stringify(mergeTtsConfig(), null, 2), "utf8");
+fs.writeFileSync(runtimeConfig, JSON.stringify(mergedTts, null, 2), "utf8");
 
 const local = privatePaths();
 const args = ["pipeline/02_tts.py", "--config", runtimeConfig, ...process.argv.slice(2)];

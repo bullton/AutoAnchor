@@ -13,7 +13,7 @@ export function printUsage(stdout = process.stdout) {
   create-episode    --channel <id> (--script-file <path> | --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>] [--workspace <dir>] [--no-workspace-sync]
   apply-contracts   --episode <id> [--review <file>] [--plan <file>] [--motion <file>] [--media-review <file>] [--publish <file>] [--qa-action <file>] [--no-preview]
   inspect-media     --episode <id>
-  enqueue           --episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]
+  enqueue           --episode <id> [--wait] [--stop-at preview] [--targets <9:16,3:4>] [--safe-zone <id>] [--no-covers] [--no-bgm] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]
   queue-status      [--episode <id>]
   inspect-qa        --episode <id>
   resolve-review    --episode <id> [--note <str>]
@@ -181,7 +181,18 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         channel: effectiveChannel,
         ...(liveUi ? { effectiveConfig: { provider: boot.config?.provider || "", ui: liveUi } } : {}),
         ...(boot.promptRules ? { promptRules: boot.promptRules } : {}),
-        channels: channels.map((c) => ({ id: c.id, name: c.name, aspectRatio: c.aspectRatio, styleId: c.styleId })),
+        channels: channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          aspectRatio: c.aspectRatio,
+          targets: c.targets || [c.aspectRatio || "9:16"],
+          safeZone: c.safeZone || "tri-platform",
+          bgm: c.bgm || { enabled: true, mood: "auto" },
+          digitalHuman: c.digitalHuman || { enabled: false, provider: "auto", segmentMode: "full" },
+          styleId: c.styleId,
+        })),
+        autodlConfigured: Boolean(boot.setup?.autodl?.hasDevToken || boot.setup?.autodl?.workerBaseUrl),
+        bgmLibraryCount: Number(boot.bgmLibraryCount) || 0,
         voices: (boot.voices || []).map((v) => v.name),
         avatars: (boot.avatars || []).map((a) => ({ name: a.name, kind: a.kind, src: a.src })),
         stylePacks: (boot.stylePacks || []).map((p) => ({ id: p.id, name: p.name })),
@@ -311,11 +322,18 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       const episodeId = arg("episode");
       if (!episodeId) throw new Error("请提供 --episode <id>");
       const stopAt = arg("stop-at");
+      const targetsRaw = arg("targets");
+      const targets = targetsRaw ? targetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const safeZone = arg("safe-zone");
       const enq = await request("/api/queue/enqueue", {
         method: "POST",
         body: JSON.stringify({
           episodeId,
           stopAt: stopAt === "preview" ? "preview" : "",
+          ...(targets?.length ? { targets } : {}),
+          ...(safeZone ? { safeZone } : {}),
+          ...(hasFlag("no-covers") ? { renderCovers: false } : {}),
+          ...(hasFlag("no-bgm") ? { bgm: { enabled: false } } : {}),
           forceAll: hasFlag("force-all"),
           forceStoryboard: hasFlag("force-storyboard"),
           reuseVoice: !hasFlag("no-reuse-voice"),
@@ -372,6 +390,8 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
               status: qa.status,
               finalVideoPath: qa.finalVideoPath || "",
               contactSheetPath: qa.contactSheetPath || "",
+              masters: qa.masters || [],
+              covers: qa.covers || [],
               deliverables: qa.deliverables || [],
               ...(qa.workspaceDir ? { workspaceDir: qa.workspaceDir } : {}),
               ...(qa.workspaceDeliverablesDir ? { workspaceDeliverablesDir: qa.workspaceDeliverablesDir } : {}),

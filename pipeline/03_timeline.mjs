@@ -1,12 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { files, paths, readLayout, readVideoSpec, shapeRatio } from "./config.mjs";
+import {
+  files,
+  masterArtifactPaths,
+  paths,
+  readLayout,
+  readVideoSpec,
+  resolvePhotoOrientation,
+  resolveVideoSpec,
+  shapeRatio,
+} from "./config.mjs";
 import { fetchMissingPhotos } from "./photos.mjs";
 import { readMotion, resolveMotionForScene } from "./motion.mjs";
 import { resolveSubtitleFont } from "./fonts.mjs";
 import { refineCaptionCuesWithWords, runAsrAlignment } from "./asr.mjs";
 import { resolvePropsStyle } from "./style-packs.mjs";
+import { resolveSafeZone } from "./safe-zones.mjs";
 import {
   alignEmphasisCues,
   photoAspectOf,
@@ -47,8 +57,24 @@ if (slidesHash && currentHash && slidesHash !== currentHash) {
   process.exit(1);
 }
 
+function cliArg(name, fallback = "") {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : fallback;
+}
+
 const byId = new Map(timeline.items.map((item) => [item.id, item]));
-const spec = readVideoSpec();
+const baseSpec = readVideoSpec();
+const aspectOverride = cliArg("aspect", "");
+const tagArg = cliArg("tag", "");
+const safeZoneArg = cliArg("safe-zone", "");
+const spec = aspectOverride
+  ? {
+      ...baseSpec,
+      ...resolveVideoSpec(aspectOverride),
+      effectiveOrientation: resolvePhotoOrientation(baseSpec.photoOrientation, aspectOverride),
+    }
+  : baseSpec;
+const outArtifacts = masterArtifactPaths(paths.output, tagArg);
 
 let prevFrame = 0;
 const timed = slidesPayload.slides.map((slide) => {
@@ -344,6 +370,24 @@ function prepareLayout() {
 
 const layoutProps = prepareLayout();
 
+function readChannelSafeZone() {
+  if (!paths.episodeDir) return "";
+  try {
+    const ep = JSON.parse(fs.readFileSync(path.join(paths.episodeDir, "episode.json"), "utf8"));
+    const chId = String(ep?.channelId || "").trim();
+    if (!chId) return "";
+    const chFile = path.join(paths.root, "channels", `${chId}.json`);
+    if (!fs.existsSync(chFile)) return "";
+    const ch = JSON.parse(fs.readFileSync(chFile, "utf8"));
+    return String(ch?.safeZone || "");
+  } catch {
+    return "";
+  }
+}
+
+const resolvedSafeZoneId = safeZoneArg || ui.safeZone || readChannelSafeZone() || "tri-platform";
+const safeZoneSpec = resolveSafeZone(resolvedSafeZoneId, spec.width, spec.height, spec.aspectRatio);
+
 function subtitlePlacement() {
   const s = layoutProps.subtitle || {};
   const placement = ["auto", "top", "middle", "bottom"].includes(s.placement) ? s.placement : "auto";
@@ -355,7 +399,11 @@ function subtitlePlacement() {
     spec.width === 1080 && spec.height === 1920
       ? 54
       : Math.round(54 * Math.max(0.82, Math.min(1, spec.height / 1600)));
-  const defaultMarginV = spec.height === 1920 ? 240 : Math.round(240 * scaleY);
+  const baseMarginV = spec.height === 1920 ? 240 : Math.round(240 * scaleY);
+  const defaultMarginV =
+    safeZoneSpec.id !== "none" ? Math.max(baseMarginV, safeZoneSpec.subtitleMinMarginV) : baseMarginV;
+  const defaultMarginL = safeZoneSpec.id !== "none" ? Math.max(80, safeZoneSpec.insets.left) : 80;
+  const defaultMarginR = safeZoneSpec.id !== "none" ? Math.max(80, safeZoneSpec.subtitleMarginR) : 80;
   const defaultMaxChars =
     spec.width === 1080 ? 15 : Math.round(15 * Math.min(1.5, Math.max(1, spec.width / 1080)));
   const fontSize = Math.round(Math.min(80, Math.max(34, Number(s.fontSize) || defaultFontSize)));
@@ -363,8 +411,8 @@ function subtitlePlacement() {
     placement !== "auto" || align !== "center" || offsetX !== 0 || offsetY !== 0 || fontSize !== defaultFontSize;
   const base = {
     alignment: 2,
-    marginL: 80,
-    marginR: 80,
+    marginL: defaultMarginL,
+    marginR: defaultMarginR,
     marginV: defaultMarginV,
     maxChars: defaultMaxChars,
     fontSize,
@@ -375,7 +423,11 @@ function subtitlePlacement() {
     right: { top: 9, middle: 6, bottom: 3 },
   };
   const bandX = () =>
-    align === "left" ? 80 + offsetX : align === "right" ? spec.width - 80 + offsetX : Math.round(spec.width / 2 + offsetX);
+    align === "left"
+      ? defaultMarginL + offsetX
+      : align === "right"
+        ? spec.width - defaultMarginR + offsetX
+        : Math.round(spec.width / 2 + offsetX);
   const safePadY = Math.round(120 * scaleY);
   const safeY = (value) => Math.round(Math.min(spec.height - safePadY, Math.max(safePadY, value)));
 
@@ -388,8 +440,8 @@ function subtitlePlacement() {
           : spec.height - Math.round(270 * scaleY);
     return {
       alignment: anchors[align][placement],
-      marginL: 80,
-      marginR: 80,
+      marginL: defaultMarginL,
+      marginR: defaultMarginR,
       marginV: 0,
       maxChars: base.maxChars,
       fontSize,
@@ -429,6 +481,8 @@ function subtitlePlacement() {
   const edge = a.x > 0.5 ? left : spec.width - right;
   const avail = Math.max(320, edge - pad * 2);
   const sideFontSize = spec.width === 1080 && spec.height === 1920 ? 42 : Math.round(defaultFontSize * 0.78);
+  const sideMaxY = safeZoneSpec.id !== "none" ? spec.height - safeZoneSpec.subtitleMinMarginV : spec.height - safePadY;
+  const clampedCy = Math.min(sideMaxY, Math.max(safePadY, cy));
   const side = {
     alignment: 5,
     marginL: 0,
@@ -436,7 +490,7 @@ function subtitlePlacement() {
     marginV: 0,
     maxChars: Math.max(10, Math.min(defaultMaxChars, Math.floor(avail / 41))),
     fontSize: sideFontSize,
-    pos: { x: Math.round(edge / 2) + 9, y: Math.round(cy) },
+    pos: { x: Math.round(edge / 2) + 9, y: Math.round(clampedCy) },
   };
   if (!custom) return side;
   return {
@@ -446,7 +500,7 @@ function subtitlePlacement() {
     maxChars: Math.max(8, Math.floor(avail / Math.max(24, fontSize * 0.78))),
     pos: {
       x: Math.round(edge / 2) + 9 + offsetX,
-      y: safeY(cy + offsetY),
+      y: safeY(Math.min(sideMaxY, cy + offsetY)),
     },
   };
 }
@@ -465,7 +519,10 @@ const props = {
     fps: spec.fps,
     aspectRatio: spec.aspectRatio,
     photoOrientation: spec.photoOrientation,
+    safeZone: safeZoneSpec.id,
+    safeZoneRect: safeZoneSpec.safeRect,
     subtitleFont,
+    ...(tagArg ? { masterTag: tagArg } : {}),
     ...(asrEngine ? { asrEngine } : {}),
     seriesTitle: resolveSeriesTitle(slidesPayload.meta, scenesPlan),
     totalSeconds: timeline.total,
@@ -483,7 +540,7 @@ const props = {
   slides: timed,
   scenes,
 };
-fs.writeFileSync(files.slidesTimed, JSON.stringify(props, null, 2), "utf8");
+fs.writeFileSync(outArtifacts.props, JSON.stringify(props, null, 2), "utf8");
 
 function assTime(sec) {
   const cs = Math.round(sec * 100);
@@ -661,8 +718,8 @@ captionCues.forEach((cue, i) => {
   );
 });
 
-fs.writeFileSync(files.subtitlesAss, assLines.join("\n"), "utf8");
-fs.writeFileSync(files.subtitlesSrt, srtBlocks.join("\n"), "utf8");
+fs.writeFileSync(outArtifacts.subtitlesAss, assLines.join("\n"), "utf8");
+fs.writeFileSync(outArtifacts.subtitlesSrt, srtBlocks.join("\n"), "utf8");
 
 console.log(`[03] 时间轴：${timeline.items.length} 句 / ${scenes.length} 幕，fps ${spec.fps}，总 ${prevFrame} 帧（${timeline.total}s）`);
 if (timeline.provider) console.log(`[03] 语音来源：${timeline.provider}`);
@@ -681,5 +738,5 @@ if (missingPhotos.size) {
   console.log(`[03] 缺失配图 ${missingPhotos.size} 个：${[...missingPhotos].join(", ")}`);
   console.log("[03] 稍后重跑 03 会自动重试；也可用 scripts/fetch_photos.py --auto 手动补齐");
 }
-console.log(`[03] 字幕：subtitles.ass / subtitles.srt（${captionCues.length} 条）`);
-console.log(`字幕：${path.basename(files.subtitlesAss)} / ${path.basename(files.subtitlesSrt)}`);
+console.log(`[03] 字幕：${path.basename(outArtifacts.subtitlesAss)} / ${path.basename(outArtifacts.subtitlesSrt)}（${captionCues.length} 条）`);
+console.log(`字幕：${path.basename(outArtifacts.subtitlesAss)} / ${path.basename(outArtifacts.subtitlesSrt)}`);

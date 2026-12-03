@@ -21,7 +21,9 @@
     "digital": "node pipeline/digital_human.mjs",
     "timeline": "node pipeline/03_timeline.mjs",
     "render": "node pipeline/04_render.mjs",
+    "cover": "node pipeline/04b_cover.mjs",
     "compose": "node pipeline/05_compose.mjs",
+    "pack": "node pipeline/05b_publish_pack.mjs",
     "qa": "node pipeline/06_qa.mjs",
     "studio": "npm --prefix remotion run studio",
     "install:remotion": "npm --prefix remotion install"

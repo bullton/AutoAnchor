@@ -7,8 +7,11 @@ import { privatePaths } from "../pipeline/private.mjs";
 import {
   ASPECT_RATIOS,
   PHOTO_ORIENTATIONS,
+  aspectTag,
+  masterArtifactPaths,
   normalizeLayout,
 } from "../pipeline/config.mjs";
+import { SAFE_ZONE_IDS } from "../pipeline/safe-zones.mjs";
 import { normalizeMultilineTitle } from "../pipeline/props-shared.mjs";
 
 export const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -64,6 +67,8 @@ export const MAX_MATERIAL_BYTES = 40 * 1024 * 1024;
 export const MATERIAL_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 export const DH_VARIANTS = new Set(["closeup", "fullbody", "auto"]);
+export const DH_PROVIDERS = new Set(["auto", "autodl-pro", "kaggle-latentsync"]);
+export const DH_SEGMENT_MODES = new Set(["full", "active-scenes"]);
 export const DH_VIDEO_EXTS = AVATAR_VIDEO_EXTS;
 
 export const STYLE_IDS = new Set(["amber", "tech", "paper", "mono", "swiss", "poster", "terminal", "glass"]);
@@ -71,7 +76,9 @@ export const MASTHEAD_MODES = new Set(["first", "pin-title", "pin-all"]);
 export const MOTION_IDS = new Set(["light", "standard", "strong"]);
 export const ASPECT_RATIO_IDS = new Set(ASPECT_RATIOS);
 export const PHOTO_ORIENTATION_IDS = new Set(PHOTO_ORIENTATIONS);
+export const SAFE_ZONE_SET = new Set(SAFE_ZONE_IDS);
 export const PROVIDER_IDS = new Set(["kaggle", "cosyvoice", "voicestudio", "local3", "indextts", "edge"]);
+export { aspectTag, masterArtifactPaths };
 
 export const STAGE_DEFS = {
   storyboard: { id: 1, name: "生成分镜" },
@@ -81,6 +88,8 @@ export const STAGE_DEFS = {
   render: { id: 5, name: "渲染画面" },
   compose: { id: 6, name: "合成成片" },
   qa: { id: 7, name: "自动质检" },
+  cover: { id: 8, name: "渲染封面" },
+  pack: { id: 9, name: "三平台打包" },
 };
 
 export const ANSI = /\x1b\[[0-9;]*m/g;
@@ -139,8 +148,10 @@ export function normalizeDigitalHuman(raw = {}, layout = {}) {
   const fallbackRef = layout?.mode === "video" && isVideoRef(layout?.avatar?.src) ? String(layout.avatar.src).trim() : "";
   return {
     enabled: value.enabled === true,
+    provider: DH_PROVIDERS.has(value.provider) ? value.provider : "auto",
     reference: (isVideoRef(rawRef) ? rawRef : fallbackRef).slice(0, 400),
     variant: DH_VARIANTS.has(value.variant) ? value.variant : "closeup",
+    segmentMode: DH_SEGMENT_MODES.has(value.segmentMode) ? value.segmentMode : "full",
     maxSide: Math.round(clampNum(value.maxSide, 480, 2160, 1440)),
     timeoutMin: Math.round(clampNum(value.timeoutMin, 10, 360, 120)),
     cropPct: /^\d{1,3}:\d{1,3}:\d{1,3}:\d{1,3}$/.test(String(value.cropPct || "")) ? String(value.cropPct) : "",

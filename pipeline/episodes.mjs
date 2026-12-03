@@ -276,11 +276,13 @@ export function listEpisodes({ channelId = "", status = "", dir = "" } = {}) {
       if (!ep || typeof ep !== "object") continue;
       if (wantStatus && ep.status !== wantStatus) continue;
       const review = readJsonSafe(p.reviewFile, null);
+      const artFiles = fs.existsSync(p.artifactsDir) ? fs.readdirSync(p.artifactsDir) : [];
+      const hasFinalVideo = artFiles.some((name) => name === "final.mp4" || /^video_[A-Za-z0-9_-]+\.mp4$/.test(name));
       list.push({
         ...ep,
         channelId: ep.channelId || chEntry.name,
         contracts: summarizeContracts(p.contractsDir),
-        hasFinalVideo: fs.existsSync(path.join(p.artifactsDir, "final.mp4")),
+        hasFinalVideo,
         hasPreview: fs.existsSync(path.join(p.artifactsDir, "props.json")),
         hasQa: fs.existsSync(path.join(p.artifactsDir, "qa-report.json")),
         reviewPending: Boolean(review && review.decision === "reject" && !review.resolved),
@@ -471,18 +473,40 @@ export function syncEpisodeDeliverables(episodeId, { channelId = "", dir = "" } 
   const { paths: p } = found;
   fs.mkdirSync(p.deliverablesDir, { recursive: true });
   const copied = [];
-  const artifactFiles = ["final.mp4", "subtitles.srt", "qa-report.json", "qa-contact-sheet.jpg", "cover-frame0.jpg"];
-  for (const name of artifactFiles) {
-    const src = path.join(p.artifactsDir, name);
-    if (!fs.existsSync(src)) continue;
-    fs.copyFileSync(src, path.join(p.deliverablesDir, name));
-    copied.push(name);
+  const seen = new Set();
+  const addCopied = (name, srcPath) => {
+    if (!fs.existsSync(srcPath) || !fs.statSync(srcPath).isFile()) return;
+    fs.copyFileSync(srcPath, path.join(p.deliverablesDir, name));
+    if (!seen.has(name)) {
+      seen.add(name);
+      copied.push(name);
+    }
+  };
+
+  const legacyFiles = ["final.mp4", "subtitles.srt", "qa-report.json", "qa-contact-sheet.jpg", "cover-frame0.jpg"];
+  for (const name of legacyFiles) {
+    addCopied(name, path.join(p.artifactsDir, name));
   }
   const publishSrc = path.join(p.contractsDir, "publish.json");
-  if (fs.existsSync(publishSrc)) {
-    fs.copyFileSync(publishSrc, path.join(p.deliverablesDir, "publish.json"));
-    copied.push("publish.json");
+  if (fs.existsSync(publishSrc) && !fs.existsSync(path.join(p.deliverablesDir, "publish.json"))) {
+    addCopied("publish.json", publishSrc);
   }
+
+  const deliverableRe =
+    /^(?:final\.mp4|video_[A-Za-z0-9_-]+\.mp4|cover_[A-Za-z0-9_-]+\.png|cover-frame0(?:\.[A-Za-z0-9_-]+)?\.jpg|subtitles(?:\.[A-Za-z0-9_-]+)?\.srt|qa-report(?:\.[A-Za-z0-9_-]+)?\.json|qa-summary\.json|qa-contact-sheet(?:\.[A-Za-z0-9_-]+)?\.jpg|covers\.json|credits\.json|manifest\.json|publish\.json|xiaohongshu\.txt|wechat_channels\.txt|douyin\.txt)$/;
+  if (fs.existsSync(p.artifactsDir)) {
+    for (const name of fs.readdirSync(p.artifactsDir).sort()) {
+      if (!deliverableRe.test(name) || seen.has(name)) continue;
+      addCopied(name, path.join(p.artifactsDir, name));
+    }
+  }
+  for (const name of fs.readdirSync(p.deliverablesDir).sort()) {
+    if (deliverableRe.test(name) && !seen.has(name)) {
+      seen.add(name);
+      copied.push(name);
+    }
+  }
+
   const episode = readJsonSafe(p.episodeJson, null);
   if (episode?.workspaceDir && copied.length) {
     try {

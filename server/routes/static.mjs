@@ -7,6 +7,7 @@ import {
   HERE,
   MATERIAL_DIR,
   PHOTO_DIR,
+  PREVIEW_DIR,
   RUNS_DIR,
   VOICE_DIR,
   fileOk,
@@ -26,10 +27,28 @@ const RUN_MEDIA_FILES = new Set([
   "props.json",
   "slides.json",
   "qa-report.json",
+  "qa-summary.json",
   "qa-contact-sheet.jpg",
   "cover-frame0.jpg",
+  "covers.json",
+  "credits.json",
+  "manifest.json",
+  "publish.json",
+  "xiaohongshu.txt",
+  "wechat_channels.txt",
+  "douyin.txt",
+  "bgm-selection.json",
   "run.log",
 ]);
+
+const RUN_MEDIA_RE =
+  /^(?:video_[A-Za-z0-9_-]+\.mp4|slides\.[A-Za-z0-9_-]+\.mp4|props\.[A-Za-z0-9_-]+\.json|subtitles\.[A-Za-z0-9_-]+\.(?:srt|ass)|qa-report\.[A-Za-z0-9_-]+\.json|qa-contact-sheet\.[A-Za-z0-9_-]+\.jpg|cover-frame0\.[A-Za-z0-9_-]+\.jpg|cover_[A-Za-z0-9_-]+\.png)$/;
+
+export function isAllowedRunMediaFile(name) {
+  const clean = path.basename(String(name || ""));
+  if (!clean || clean !== String(name)) return false;
+  return RUN_MEDIA_FILES.has(clean) || RUN_MEDIA_RE.test(clean);
+}
 
 export function resolveRunDir(runId) {
   const id = String(runId || "").trim();
@@ -69,12 +88,15 @@ const STATIC_MAP = {
 export async function handleStaticRoutes(req, res, { pathname, url }) {
   const mediaMatch = pathname.match(/^\/media\/run\/([A-Za-z0-9_-]+)\/([^/]+)$/);
   if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
-    if (!RUN_MEDIA_FILES.has(mediaMatch[2])) {
+    if (!isAllowedRunMediaFile(mediaMatch[2])) {
       sendJson(res, 404, { error: "文件不可用" });
       return true;
     }
     const dir = resolveRunDir(mediaMatch[1]);
     let file = dir ? safeFile(dir, mediaMatch[2]) : null;
+    if (!file && dir) {
+      file = safeFile(path.join(dir, "deliverables"), mediaMatch[2]);
+    }
     if (!file) {
       const candidate = mediaMatch[1].replace(/-\d{8}-\d{6}$/, "");
       const detail = candidate ? getEpisode(candidate) : null;
@@ -86,14 +108,14 @@ export async function handleStaticRoutes(req, res, { pathname, url }) {
       sendJson(res, 404, { error: "文件不存在" });
       return true;
     }
-    const download = mediaMatch[2] === "final.mp4" && url.searchParams.get("download") === "1";
+    const download = url.searchParams.get("download") === "1";
     serveFile(req, res, file, download);
     return true;
   }
 
   const epMediaMatch = pathname.match(/^\/media\/episode\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/([^/]+)$/);
   if (epMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
-    if (!RUN_MEDIA_FILES.has(epMediaMatch[3])) {
+    if (!isAllowedRunMediaFile(epMediaMatch[3])) {
       sendJson(res, 404, { error: "文件不可用" });
       return true;
     }
@@ -109,8 +131,24 @@ export async function handleStaticRoutes(req, res, { pathname, url }) {
       sendJson(res, 404, { error: "文件不存在" });
       return true;
     }
-    const download = epMediaMatch[3] === "final.mp4" && url.searchParams.get("download") === "1";
+    const download = url.searchParams.get("download") === "1";
     serveFile(req, res, file, download);
+    return true;
+  }
+
+  const previewMediaMatch = pathname.match(/^\/media\/preview\/([^/]+)$/);
+  if (previewMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const ext = path.extname(previewMediaMatch[1]).toLowerCase();
+    if (![".wav", ".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
+      sendJson(res, 404, { error: "预览文件不可用" });
+      return true;
+    }
+    const file = safeFile(PREVIEW_DIR, previewMediaMatch[1]);
+    if (!file) {
+      sendJson(res, 404, { error: "预览文件不存在" });
+      return true;
+    }
+    serveFile(req, res, file);
     return true;
   }
 

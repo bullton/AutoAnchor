@@ -45,6 +45,19 @@ export type SceneTransition = "cut" | "fade" | "push" | "blur" | "wipe" | "scale
 
 export type SceneFocal = "title" | "number" | "quote" | "keyword" | "photo";
 
+export type AvatarPreset = "hero-full" | "half-split" | "corner-pip" | "bottom-center" | "hidden";
+
+export type AvatarZLayer = "front" | "behind-text";
+
+export interface SceneAvatarCue {
+  preset?: AvatarPreset;
+  x?: number;
+  y?: number;
+  width?: number;
+  shape?: "rounded" | "circle" | "ellipse" | "square" | "diamond" | "hexagon";
+  zLayer?: AvatarZLayer;
+}
+
 export interface SceneCue {
   id: string;
   text: string;
@@ -103,6 +116,7 @@ export interface SceneData {
   audioEnd?: number;
   durationInFrames: number;
   motion?: SceneMotion | null;
+  avatar?: SceneAvatarCue | null;
 }
 
 export type MastheadMode = "first" | "pin-title" | "pin-all";
@@ -121,6 +135,19 @@ export interface StyleProps {
   aspectRatio?: string;
   photoOrientation?: string;
   pack?: StylePackData | null;
+}
+
+export type CoverVariantId = "xhs_3x4" | "wx_3x4" | "dy_9x16";
+
+export interface CoverProps {
+  variant: CoverVariantId;
+  width: number;
+  height: number;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  photo?: string | null;
+  style?: StyleProps;
 }
 
 export interface VideoProps {

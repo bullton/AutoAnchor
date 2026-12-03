@@ -133,6 +133,114 @@ def normalize_tts_text(text: str) -> str:
     return text
 
 
+def load_pronunciation_dict(explicit_file=None, cfg=None, episode_dir=None) -> dict:
+    """Merge channel pronunciationDict, script.review.json polyphones, and explicit dict file."""
+    merged = {}
+    if isinstance(cfg, dict) and isinstance(cfg.get("pronunciationDict"), dict):
+        for k, v in cfg["pronunciationDict"].items():
+            ks, vs = str(k or "").strip(), str(v or "").strip()
+            if ks and vs:
+                merged[ks] = vs
+
+    ep = Path(episode_dir) if episode_dir else (Path(os.environ["OD_EPISODE_DIR"]) if os.environ.get("OD_EPISODE_DIR") else None)
+    if ep:
+        review_file = ep / "contracts" / "script.review.json"
+        if review_file.is_file():
+            try:
+                review = json.loads(review_file.read_text("utf-8"))
+                for item in review.get("polyphones") or []:
+                    if isinstance(item, dict):
+                        w = str(item.get("word") or "").strip()
+                        r = str(item.get("reading") or "").strip()
+                        if w and r:
+                            merged[w] = r
+            except Exception:
+                pass
+
+    if explicit_file:
+        pf = Path(explicit_file)
+        if pf.is_file():
+            try:
+                raw = json.loads(pf.read_text("utf-8"))
+                src = raw.get("pronunciationDict") if isinstance(raw, dict) and isinstance(raw.get("pronunciationDict"), dict) else raw
+                if isinstance(src, dict):
+                    for k, v in src.items():
+                        ks, vs = str(k or "").strip(), str(v or "").strip()
+                        if ks and vs:
+                            merged[ks] = vs
+            except Exception:
+                pass
+    return merged
+
+
+def apply_pronunciation_dict(text: str, pron_dict: dict) -> str:
+    if not text or not pron_dict:
+        return text
+    out = str(text)
+    for k in sorted(pron_dict.keys(), key=lambda x: len(str(x)), reverse=True):
+        val = str(pron_dict.get(k) or "").strip()
+        if k and val and k in out:
+            out = out.replace(k, val)
+    return out
+
+
+def _file_fingerprint(ref_path_str: str) -> str:
+    clean = str(ref_path_str or "").strip()
+    if not clean:
+        return ""
+    p = Path(clean)
+    if not p.is_absolute():
+        p = ROOT / p
+    if p.is_file():
+        try:
+            size = p.stat().st_size
+            with p.open("rb") as fh:
+                head = fh.read(262144)
+            return hashlib.sha1(f"{size}:".encode("utf-8") + head).hexdigest()[:16]
+        except Exception:
+            pass
+    return clean.replace("\\", "/").lower()
+
+
+def compute_voice_hash(provider: str, provider_cfg: dict) -> str:
+    cfg = provider_cfg if isinstance(provider_cfg, dict) else {}
+    ref_fp = _file_fingerprint(cfg.get("refWav") or cfg.get("promptWav") or "")
+    parts = {
+        "provider": str(provider or ""),
+        "ref": ref_fp,
+        "voice": str(cfg.get("voice") or cfg.get("profileId") or ""),
+        "model": str(cfg.get("model") or cfg.get("modelRepo") or ""),
+        "mode": str(cfg.get("mode") or ""),
+        "endpoint": str(cfg.get("endpoint") or ""),
+        "effectPreset": str(cfg.get("effectPreset") or ""),
+        "language": str(cfg.get("language") or ""),
+        "seed": "" if cfg.get("seed") in (None, "") else str(cfg.get("seed")),
+        "instruct": str(cfg.get("instruct") or cfg.get("instructPreset") or ""),
+        "rate": str(cfg.get("rate") or ""),
+        "speakRate": str(cfg.get("speakRate") or ""),
+    }
+    blob = json.dumps(parts, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
+
+
+def compute_sentence_hash(tts_text: str) -> str:
+    return hashlib.sha1(str(tts_text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def sentence_cache_path(cache_dir: Path, provider: str, voice_hash: str, sentence_hash: str) -> Path:
+    clean_prov = re.sub(r"[^a-zA-Z0-9_-]", "", str(provider or "tts")) or "tts"
+    return Path(cache_dir) / f"{clean_prov}-{voice_hash}-{sentence_hash}.wav"
+
+
+def _atomic_copy_to_cache(src: Path, dst: Path) -> None:
+    if not src.is_file() or src.stat().st_size <= 44:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}.{int(time.time() * 1000)}")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
 def normalize(src: Path, dst: Path, speak_rate: float = 1.0) -> None:
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src)]
     if abs(speak_rate - 1.0) > 1e-4:
@@ -1447,7 +1555,7 @@ def _steady_bounds(bounds, texts, duration: float, silences) -> list:
     return fixed
 
 
-def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline_path: Path):
+def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline_path: Path, pron_dict=None):
     """One continuous take for the whole script, pages located by ASR pauses."""
     import numpy as np
     import soundfile as sf
@@ -1456,7 +1564,7 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
     if not _vs_healthy(base):
         raise RuntimeError(f"VoiceStudio 服务未启动（{base}）")
 
-    texts = [normalize_tts_text(s.get("speech") or s["title"]) for s in slides]
+    texts = [apply_pronunciation_dict(normalize_tts_text(s.get("speech") or s["title"]), pron_dict or {}) for s in slides]
     merged = "".join(texts)
     voice_id = _vs_voice_id(base, cfg)
     print(f"整篇一次连续合成：{len(merged)} 字（{len(texts)} 页）")
@@ -1586,6 +1694,30 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
     print(f"配音完成：{timeline_path}（总时长 {timeline['total']:.2f}s）-> {voice_path}")
 
 
+def _synthesize_by_provider(provider: str, texts, outs, ids, cfg: dict, out_dir: Path):
+    if provider == "cosyvoice":
+        synth_cosyvoice(texts, outs, cfg.get("cosyvoice", {}))
+    elif provider == "voicestudio":
+        synth_voicestudio(texts, outs, cfg.get("voicestudio", {}), out_dir)
+    elif provider == "local3":
+        synth_local3(texts, outs, cfg.get("local3", {}), out_dir)
+    elif provider == "indextts":
+        synth_indextts(texts, outs, cfg.get("indextts", {}), out_dir)
+    elif provider == "kaggle":
+        kaggle_cfg = cfg.get("kaggle", {})
+        try:
+            synth_kaggle(texts, outs, kaggle_cfg, out_dir, ids)
+        except Exception as exc:
+            if not kaggle_cfg.get("fallbackToEdge"):
+                raise
+            print(f"Kaggle 合成失败，按 fallbackToEdge 降级到 edge：{exc}", flush=True)
+            synth_edge(texts, outs, cfg.get("edge", {}))
+    elif provider == "edge":
+        synth_edge(texts, outs, cfg.get("edge", {}))
+    else:
+        raise SystemExit(f"未知配音引擎：{provider}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--slides", default=str(OUT_ROOT / "slides.json"))
@@ -1600,37 +1732,87 @@ def main():
     ap.add_argument("--rate-match", type=float, default=None, help="逐句对齐到目标字/秒，如 4.0")
     ap.add_argument("--lead-in", type=float, default=0.0, help="第一句前垫静音秒数，如 0.25")
     ap.add_argument("--page-pause", type=float, default=None, help="翻页处停顿总长（秒），默认取 pagePauseSeconds")
+    ap.add_argument("--pronunciation-dict", default="", help="可选读音词典 JSON 路径")
+    ap.add_argument("--cache-dir", default=os.environ.get("OD_TTS_CACHE_DIR", str(ROOT / "output" / "tts-cache")), help="句级 TTS 缓存目录")
+    ap.add_argument("--no-cache", action="store_true", help="禁用句级 TTS 缓存")
+    ap.add_argument("--sentence-cache", action="store_true", help="强制按句缓存合成（即使 singlePass 开启）")
+    ap.add_argument("--preview-text", default="", help="单句试听文本，仅合成该句到 --out-wav")
+    ap.add_argument("--out-wav", default="", help="配合 --preview-text 输出的单句 WAV 路径")
+    ap.add_argument("--force-line", action="store_true", help="配合 --preview-text 强制忽略旧缓存重配")
     args = ap.parse_args()
 
     root = HERE.parent
     resolve = lambda p: (root / p) if not os.path.isabs(p) else Path(p)
 
-    slides_path = resolve(args.slides)
     out_dir = resolve(args.out_dir)
-    voice_path = resolve(args.voice)
-    timeline_path = resolve(args.timeline)
     cfg_path = resolve(args.config)
-
-    data = json.loads(slides_path.read_text("utf-8"))
-    slides = data["slides"]
 
     cfg = {}
     if cfg_path.exists():
         cfg = json.loads(cfg_path.read_text("utf-8"))
 
+    pron_dict = load_pronunciation_dict(
+        explicit_file=resolve(args.pronunciation_dict) if args.pronunciation_dict else None,
+        cfg=cfg,
+    )
     provider = args.provider or os.environ.get("OD_TTS_PROVIDER") or cfg.get("provider", "indextts")
+    provider_cfg = cfg.get(provider) if isinstance(cfg.get(provider), dict) else {}
+    cache_enabled = (not args.no_cache) and (os.environ.get("OD_TTS_NO_CACHE") != "1")
+    cache_dir = resolve(args.cache_dir)
+    voice_hash = compute_voice_hash(provider, provider_cfg)
+
+    # ---------- 单句试听模式 ----------
+    if args.preview_text:
+        if not args.out_wav:
+            raise SystemExit("--preview-text 需要同时指定 --out-wav")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_wav = resolve(args.out_wav)
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        tts_text = apply_pronunciation_dict(normalize_tts_text(args.preview_text), pron_dict)
+        sent_hash = compute_sentence_hash(tts_text)
+        cpath = sentence_cache_path(cache_dir, provider, voice_hash, sent_hash)
+        raw_one = out_dir / f"preview-{sent_hash}.raw.wav"
+        cached = False
+        if cache_enabled and (not args.force_line) and cpath.is_file() and cpath.stat().st_size > 44:
+            shutil.copy2(cpath, raw_one)
+            cached = True
+        else:
+            _synthesize_by_provider(provider, [tts_text], [raw_one], ["preview"], cfg, out_dir)
+            if cache_enabled:
+                _atomic_copy_to_cache(raw_one, cpath)
+        speak_rate = (
+            args.speak_rate if args.speak_rate is not None
+            else float(provider_cfg.get("speakRate", cfg.get("speakRate", 1.0)))
+        )
+        normalize(raw_one, out_wav, speak_rate)
+        dur = probe_duration(out_wav)
+        print(json.dumps({
+            "ok": True,
+            "provider": provider,
+            "cached": cached,
+            "duration": round(dur, 3),
+            "ttsText": tts_text,
+            "outWav": str(out_wav),
+        }, ensure_ascii=False))
+        return
+
+    slides_path = resolve(args.slides)
+    voice_path = resolve(args.voice)
+    timeline_path = resolve(args.timeline)
+    data = json.loads(slides_path.read_text("utf-8"))
+    slides = data["slides"]
+
     vs_cfg = cfg.get("voicestudio", {})
-    if provider == "voicestudio" and vs_cfg.get("singlePass"):
+    if provider == "voicestudio" and vs_cfg.get("singlePass") and (not args.sentence_cache):
         out_dir.mkdir(parents=True, exist_ok=True)
         vs_cfg = dict(vs_cfg)
         if args.page_pause is not None:
             vs_cfg["pagePauseSeconds"] = args.page_pause
         elif vs_cfg.get("pagePauseSeconds") is None and cfg.get("pagePauseSeconds") is not None:
             vs_cfg["pagePauseSeconds"] = cfg["pagePauseSeconds"]
-        single_pass_narration(slides, vs_cfg, out_dir, voice_path, timeline_path)
+        single_pass_narration(slides, vs_cfg, out_dir, voice_path, timeline_path, pron_dict=pron_dict)
         return
     gap = args.gap if args.gap is not None else float(cfg.get("gapSeconds", 0.32))
-    provider_cfg = cfg.get(provider) if isinstance(cfg.get(provider), dict) else {}
     speak_rate = (
         args.speak_rate if args.speak_rate is not None
         else float(provider_cfg.get("speakRate", cfg.get("speakRate", 1.0)))
@@ -1638,35 +1820,31 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
     texts = [s.get("speech") or s["title"] for s in slides]
-    tts_texts = [normalize_tts_text(t) for t in texts]
+    tts_texts = [apply_pronunciation_dict(normalize_tts_text(t), pron_dict) for t in texts]
     raw_paths = [out_dir / f"{s['id']}.{provider}.raw.wav" for s in slides]
+    cache_paths = [
+        sentence_cache_path(cache_dir, provider, voice_hash, compute_sentence_hash(t))
+        for t in tts_texts
+    ]
 
-    print(f"合成配音：{provider}，共 {len(texts)} 句")
+    miss_indices = []
+    hits = 0
+    for idx, (raw_p, cp) in enumerate(zip(raw_paths, cache_paths)):
+        if cache_enabled and cp.is_file() and cp.stat().st_size > 44:
+            shutil.copy2(cp, raw_p)
+            hits += 1
+        else:
+            miss_indices.append(idx)
 
-    if provider == "cosyvoice":
-        synth_cosyvoice(tts_texts, raw_paths, cfg.get("cosyvoice", {}))
-    elif provider == "voicestudio":
-        synth_voicestudio(tts_texts, raw_paths, cfg.get("voicestudio", {}), out_dir)
-    elif provider == "local3":
-        synth_local3(tts_texts, raw_paths, cfg.get("local3", {}), out_dir)
-    elif provider == "indextts":
-        synth_indextts(tts_texts, raw_paths, cfg.get("indextts", {}), out_dir)
-    elif provider == "kaggle":
-        kaggle_cfg = cfg.get("kaggle", {})
-        try:
-            synth_kaggle(
-                tts_texts, raw_paths, kaggle_cfg, out_dir,
-                [s["id"] for s in slides],
-            )
-        except Exception as exc:
-            if not kaggle_cfg.get("fallbackToEdge"):
-                raise
-            print(f"Kaggle 合成失败，按 fallbackToEdge 降级到 edge：{exc}", flush=True)
-            synth_edge(tts_texts, raw_paths, cfg.get("edge", {}))
-    elif provider == "edge":
-        synth_edge(tts_texts, raw_paths, cfg.get("edge", {}))
-    else:
-        raise SystemExit(f"未知配音引擎：{provider}")
+    print(f"合成配音：{provider}，共 {len(texts)} 句（句级缓存：命中 {hits}/{len(texts)} 句，待合成 {len(miss_indices)} 句）")
+    if miss_indices:
+        miss_texts = [tts_texts[i] for i in miss_indices]
+        miss_outs = [raw_paths[i] for i in miss_indices]
+        miss_ids = [slides[i]["id"] for i in miss_indices]
+        _synthesize_by_provider(provider, miss_texts, miss_outs, miss_ids, cfg, out_dir)
+        if cache_enabled:
+            for i in miss_indices:
+                _atomic_copy_to_cache(raw_paths[i], cache_paths[i])
 
     target_cps = args.rate_match
     if target_cps:
@@ -1747,6 +1925,13 @@ def main():
         "sampleRate": 24000,
         "gapSeconds": gap,
         "total": round(cursor, 3),
+        "cache": {
+            "enabled": cache_enabled,
+            "hits": hits,
+            "misses": len(miss_indices),
+            "total": len(texts),
+            "voiceHash": voice_hash,
+        },
         "items": items,
     }
     timeline_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), "utf-8")

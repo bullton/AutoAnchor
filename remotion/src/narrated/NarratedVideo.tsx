@@ -1,11 +1,13 @@
 import React from "react";
-import { AbsoluteFill, Series, interpolate, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Series, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { LayoutContext, useLayout } from "../components/LayoutContext";
 import { useStyle } from "../components/StyleContext";
 import type { SceneData, VideoProps } from "../types";
 import { MaterialLayout, SCENE_RENDERERS } from "./layouts";
 import { VARIANT_FALLBACK_LAYOUT, VARIANT_RENDERERS } from "./variants";
 import { SceneShell } from "./SceneShell";
 import { AvatarLayer } from "./AvatarLayer";
+import { resolveSceneAvatarLayout } from "./avatarStaging";
 import { Masthead } from "./Masthead";
 import { MotionProvider } from "./sceneMotion";
 
@@ -121,6 +123,8 @@ const creditText = (props: VideoProps) => {
 
 export const NarratedVideo: React.FC<VideoProps> = (props) => {
   const { palette } = useStyle();
+  const baseLayout = useLayout();
+  const { width, height } = useVideoConfig();
   const resolvedFont = palette.font;
   const scenes = props.scenes || [];
   const credits = creditText(props);
@@ -143,34 +147,39 @@ export const NarratedVideo: React.FC<VideoProps> = (props) => {
   return (
     <AbsoluteFill style={{ fontFamily: resolvedFont }}>
       <Background />
-      <Series>
-        {scenes.map((scene: SceneData, sceneIndex: number) => {
-          const isMaterial =
-            scene.photoSource === "material" || /(^|\/)custom-[^/]+$/i.test(String(scene.photo || ""));
-          const Renderer = resolveRenderer(scene, isMaterial);
-          const withCredits =
-            scene.layout === "closing" ? ({ ...scene, credits } as SceneData & { credits: string }) : scene;
-          return (
-            <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
-              <MotionProvider
-                motion={scene.motion}
-                pace={scene.pace}
-                focal={scene.focal}
-                isFirst={sceneIndex === 0}
-                mastheadTitle={showMasthead ? seriesTitle : ""}
-                pinMasthead={showMasthead && mastheadMode !== "first"}
-              >
-                <SceneShell duration={scene.durationInFrames} transition={scene.transition} isFirst={sceneIndex === 0}>
-                  <Renderer scene={withCredits} />
-                </SceneShell>
-              </MotionProvider>
-            </Series.Sequence>
-          );
-        })}
-      </Series>
-      <AvatarLayer />
+      <AbsoluteFill style={{ zIndex: 10 }}>
+        <Series>
+          {scenes.map((scene: SceneData, sceneIndex: number) => {
+            const isMaterial =
+              scene.photoSource === "material" || /(^|\/)custom-[^/]+$/i.test(String(scene.photo || ""));
+            const Renderer = resolveRenderer(scene, isMaterial);
+            const withCredits =
+              scene.layout === "closing" ? ({ ...scene, credits } as SceneData & { credits: string }) : scene;
+            const sceneLayout = resolveSceneAvatarLayout(baseLayout, scene.avatar, width, height).layout;
+            return (
+              <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
+                <LayoutContext.Provider value={sceneLayout}>
+                  <MotionProvider
+                    motion={scene.motion}
+                    pace={scene.pace}
+                    focal={scene.focal}
+                    isFirst={sceneIndex === 0}
+                    mastheadTitle={showMasthead ? seriesTitle : ""}
+                    pinMasthead={showMasthead && mastheadMode !== "first"}
+                  >
+                    <SceneShell duration={scene.durationInFrames} transition={scene.transition} isFirst={sceneIndex === 0}>
+                      <Renderer scene={withCredits} />
+                    </SceneShell>
+                  </MotionProvider>
+                </LayoutContext.Provider>
+              </Series.Sequence>
+            );
+          })}
+        </Series>
+      </AbsoluteFill>
+      <AvatarLayer scenes={scenes} />
       {showMasthead ? (
-        <AbsoluteFill style={{ opacity: mastheadOpacity }}>
+        <AbsoluteFill style={{ opacity: mastheadOpacity, zIndex: 20 }}>
           <Masthead title={seriesTitle} tagline={mastheadTagline} />
         </AbsoluteFill>
       ) : null}

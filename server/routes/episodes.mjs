@@ -1,14 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import {
   RUNTIME_MODES,
+  maskedPrivate,
+  mergeTtsConfig,
   privatePaths,
   readPrivate,
   runtimeState,
   writePrivate,
 } from "../../pipeline/private.mjs";
+import { createAutoDlClient, createAutoDlLeaseManager } from "../../pipeline/digital_human/providers/autodl-pro.mjs";
 import {
   deleteChannel,
   getChannel,
@@ -30,6 +34,7 @@ import {
   MATERIAL_DIR,
   PHOTO_DIR,
   PIPELINE_ROOT,
+  PREVIEW_DIR,
   broadcast,
   readBody,
   readJson,
@@ -37,6 +42,7 @@ import {
   state,
   writeJson,
 } from "../context.mjs";
+import { ensureVoiceStudio } from "../services/config-env.mjs";
 import { defaultQueue } from "../services/queue.mjs";
 import { buildEpisodeConfigs } from "../services/runner.mjs";
 
@@ -410,24 +416,55 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
       sendJson(res, 404, { error: `剧集不存在：${epQaMatch[1]}` });
       return true;
     }
-    const qaReport = readJson(path.join(detail.paths.artifactsDir, "qa-report.json"), null);
-    const sheetPath = path.join(detail.paths.artifactsDir, "qa-contact-sheet.jpg");
+    const artDir = detail.paths.artifactsDir;
+    const delivDir = detail.paths.deliverablesDir;
+    const epBaseUrl = `/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}`;
+    const qaReport = readJson(path.join(artDir, "qa-report.json"), null);
+    const sheetPath = path.join(artDir, "qa-contact-sheet.jpg");
     const hasSheet = fs.existsSync(sheetPath);
-    const finalPath = path.join(detail.paths.artifactsDir, "final.mp4");
+    const finalPath = path.join(artDir, "final.mp4");
+
+    const artEntries = fs.existsSync(artDir) ? fs.readdirSync(artDir).sort() : [];
+    const masters = [];
+    for (const name of artEntries.filter((n) => /^video_[A-Za-z0-9_-]+\.mp4$/.test(n))) {
+      const tag = name.slice("video_".length, -".mp4".length);
+      const taggedQa = readJson(path.join(artDir, `qa-report.${tag}.json`), null);
+      const taggedProps = readJson(path.join(artDir, `props.${tag}.json`), null);
+      masters.push({
+        tag,
+        aspectRatio: taggedProps?.meta?.aspectRatio || tag.replace("x", ":"),
+        filename: name,
+        path: path.join(artDir, name),
+        url: `${epBaseUrl}/${name}`,
+        qaReport: taggedQa,
+      });
+    }
+    const covers = [];
+    for (const name of artEntries.filter((n) => /^cover_[A-Za-z0-9_-]+\.png$/.test(n))) {
+      covers.push({
+        id: name.slice("cover_".length, -".png".length),
+        filename: name,
+        path: path.join(artDir, name),
+        url: `${epBaseUrl}/${name}`,
+      });
+    }
+    const qaSummary = readJson(path.join(delivDir, "qa-summary.json"), null);
+    const publishPackManifest = readJson(path.join(delivDir, "manifest.json"), null);
+
     sendJson(res, 200, {
       ok: true,
       episodeId: detail.episode.id,
       channelId: detail.episode.channelId,
       status: detail.episode.status,
       qaReport,
+      qaSummary,
+      masters,
+      covers,
+      publishPackManifest,
       contactSheetPath: hasSheet ? sheetPath : "",
-      contactSheetUrl: hasSheet
-        ? `/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}/qa-contact-sheet.jpg`
-        : "",
+      contactSheetUrl: hasSheet ? `${epBaseUrl}/qa-contact-sheet.jpg` : "",
       finalVideoPath: fs.existsSync(finalPath) ? finalPath : "",
-      finalVideoUrl: fs.existsSync(finalPath)
-        ? `/media/episode/${encodeURIComponent(detail.episode.channelId)}/${encodeURIComponent(detail.episode.id)}/final.mp4`
-        : "",
+      finalVideoUrl: fs.existsSync(finalPath) ? `${epBaseUrl}/final.mp4` : "",
       deliverables: detail.deliverables.map((name) => path.join(detail.paths.deliverablesDir, name)),
       workspaceDir: detail.workspaceDir || "",
       workspaceDeliverablesDir: detail.workspaceDeliverablesDir || "",
@@ -511,7 +548,13 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
             forceAll: entry.forceAll === true,
             reuseVoice: entry.reuseVoice !== false,
             reuseDigitalHuman: entry.reuseDigitalHuman !== false,
-            config: entry.config && typeof entry.config === "object" ? entry.config : {},
+            config: {
+              ...(entry.config && typeof entry.config === "object" ? entry.config : {}),
+              ...(Array.isArray(entry.targets) ? { targets: entry.targets } : {}),
+              ...(entry.renderCovers !== undefined ? { renderCovers: entry.renderCovers !== false } : {}),
+              ...(entry.bgm && typeof entry.bgm === "object" ? { bgm: entry.bgm } : {}),
+              ...(entry.safeZone ? { ui: { ...(entry.config?.ui || {}), safeZone: entry.safeZone } } : {}),
+            },
             source: entry.source || "queue",
           },
         };
@@ -572,6 +615,123 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
     } catch (err) {
       const code = /不存在/.test(err?.message || "") ? 404 : 409;
       sendJson(res, code, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/tts/preview-sentence" && req.method === "POST") {
+    const body = await readBody(req);
+    const text = String(body?.text || "").trim();
+    if (!text) {
+      sendJson(res, 400, { error: "请提供需要试听的句子文本" });
+      return true;
+    }
+    const channelId = String(body.channelId || runtimeState().defaultChannel || "default").trim();
+    const episodeId = String(body.episodeId || "").trim();
+    const detail = episodeId ? getEpisode(episodeId, { channelId }) : null;
+    const channel = getChannel(detail?.episode?.channelId || channelId) || getChannel("default");
+    const { tts } = buildEpisodeConfigs(channel, {
+      ...(body.provider ? { provider: body.provider } : {}),
+    });
+    const provider = String(body.provider || tts.provider || "voicestudio");
+    if (provider === "voicestudio") {
+      const vs = await ensureVoiceStudio().catch(() => ({ ok: false, error: "VoiceStudio 不可用" }));
+      if (!vs.ok) {
+        sendJson(res, 503, { error: vs.error || "VoiceStudio 服务未启动" });
+        return true;
+      }
+    }
+
+    fs.mkdirSync(PREVIEW_DIR, { recursive: true });
+    const stampHash = crypto.createHash("sha1").update(`${provider}:${channel?.id}:${text}:${Date.now()}`).digest("hex").slice(0, 12);
+    const outName = `sentence-preview-${stampHash}.wav`;
+    const outWav = path.join(PREVIEW_DIR, outName);
+    const tmpCfg = path.join(PREVIEW_DIR, `.tts-preview-${stampHash}.json`);
+    const merged = mergeTtsConfig(tts);
+    const pronDict = {
+      ...(channel?.pronunciationDict || {}),
+      ...(body.pronunciationDict && typeof body.pronunciationDict === "object" ? body.pronunciationDict : {}),
+    };
+    if (Object.keys(pronDict).length) merged.pronunciationDict = pronDict;
+    writeJson(tmpCfg, merged);
+
+    const pyBin = privatePaths().python || "python";
+    const pyArgs = [
+      "pipeline/02_tts.py",
+      "--config",
+      tmpCfg,
+      "--provider",
+      provider,
+      "--preview-text",
+      text,
+      "--out-wav",
+      outWav,
+      "--sentence-cache",
+      ...(body.force ? ["--force-line"] : []),
+    ];
+    try {
+      const { stdout } = await execFileAsync(pyBin, pyArgs, {
+        cwd: PIPELINE_ROOT,
+        env: {
+          ...process.env,
+          ...(detail ? { OD_EPISODE_DIR: detail.paths.root } : {}),
+          PYTHONUTF8: "1",
+          PYTHONIOENCODING: "utf-8",
+        },
+        windowsHide: true,
+        timeout: 120000,
+      });
+      const lines = String(stdout || "").trim().split(/\r?\n/).filter(Boolean);
+      let parsed = {};
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+          parsed = JSON.parse(lines[i]);
+          if (parsed && parsed.ok) break;
+        } catch {}
+      }
+      sendJson(res, 200, {
+        ok: true,
+        provider,
+        cached: Boolean(parsed.cached),
+        duration: Number(parsed.duration) || 0,
+        ttsText: parsed.ttsText || text,
+        audioUrl: `/media/preview/${outName}`,
+      });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.stderr?.trim() || err?.message || "单句试听失败" });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/digital-human/autodl/status" && req.method === "GET") {
+    const masked = maskedPrivate();
+    const leaseFile = path.join(PIPELINE_ROOT, "output", ".autodl-lease.json");
+    const lease = fs.existsSync(leaseFile) ? readJson(leaseFile, null) : null;
+    sendJson(res, 200, {
+      ok: true,
+      autodl: masked.autodl,
+      lease,
+    });
+    return true;
+  }
+
+  if (pathname === "/api/digital-human/autodl/stop" && req.method === "POST") {
+    const priv = readPrivate();
+    const autodl = priv.autodl || {};
+    const tokenEnv = String(autodl.tokenEnv || "AUTODL_DEV_TOKEN").trim();
+    const devToken = String(autodl.devToken || process.env[tokenEnv] || "").trim();
+    const leaseFile = path.join(PIPELINE_ROOT, "output", ".autodl-lease.json");
+    const mgr = createAutoDlLeaseManager({
+      leaseFile,
+      client: devToken ? createAutoDlClient({ apiBase: autodl.apiBase, devToken }) : null,
+    });
+    try {
+      const result = await mgr.stopNow();
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || String(err) });
     }
     return true;
   }

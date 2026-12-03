@@ -90,3 +90,60 @@ export function buildComposeAudioFilter({ enabled = true, stats = null, target =
   if (!enabled) return "";
   return buildLoudnormTwoPassFilter(stats, target);
 }
+
+const clamp = (value, min, max, fallback) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+};
+
+/**
+ * Build an FFmpeg filter_complex graph that mixes voice + looped BGM with
+ * `sidechaincompress` ducking (-14..-18 dB) and normalizes output to -16 LUFS stereo.
+ */
+export function buildBgmDuckingFilter({
+  voiceInput = "[1:a]",
+  bgmInput = "[2:a]",
+  voiceStats = null,
+  loudnormEnabled = true,
+  target = LOUDNORM_TARGET,
+  bgmVolumeDb = -16,
+  duckDb = 16,
+  totalDuration = 0,
+  fadeIn = 0.8,
+  fadeOut = 1.6,
+  outLabel = "[aout]",
+} = {}) {
+  const t = { ...LOUDNORM_TARGET, ...(target || {}) };
+  const volDb = Math.round(clamp(bgmVolumeDb, -32, -6, -16) * 10) / 10;
+  const duck = Math.round(clamp(duckDb, 10, 22, 16) * 10) / 10;
+  // Scale sidechaincompress ratio to target ~14-18 dB BGM attenuation under speech
+  const ratio = Math.round(clamp(4 + (duck - 10) * 0.85, 4, 16, 9) * 10) / 10;
+  const voiceNorm = loudnormEnabled ? `${buildLoudnormTwoPassFilter(voiceStats, t)},` : "";
+
+  const fadeParts = [];
+  if (fadeIn > 0) fadeParts.push(`afade=t=in:st=0:d=${Number(fadeIn).toFixed(2)}`);
+  if (Number(totalDuration) > fadeOut + 0.5 && fadeOut > 0) {
+    const fadeStart = Math.max(0, Number(totalDuration) - fadeOut);
+    fadeParts.push(`afade=t=out:st=${fadeStart.toFixed(2)}:d=${Number(fadeOut).toFixed(2)}`);
+  }
+  const fadeChain = fadeParts.length ? `,${fadeParts.join(",")}` : "";
+
+  const chains = [
+    `${voiceInput}${voiceNorm}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[v_main][v_sc]`,
+    `${bgmInput}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=${volDb}dB${fadeChain}[bgm_base]`,
+    `[bgm_base][v_sc]sidechaincompress=threshold=0.012:ratio=${ratio}:attack=25:release=320:level_sc=1:makeup=1[bgm_duck]`,
+    loudnormEnabled
+      ? `[v_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=${t.i}:TP=${t.tp}:LRA=${t.lra}${outLabel}`
+      : `[v_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${outLabel}`,
+  ];
+
+  return {
+    filterComplex: chains.join(";"),
+    outLabel,
+    stereo: true,
+    bgmVolumeDb: volDb,
+    duckDb: duck,
+    ratio,
+  };
+}

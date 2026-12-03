@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { privateAi, runtimeState, setupState } from "../../pipeline/private.mjs";
+import { privateAi, readPrivate, runtimeState, setupState } from "../../pipeline/private.mjs";
+import { createAutoDlClient, createAutoDlLeaseManager } from "../../pipeline/digital_human/providers/autodl-pro.mjs";
 import { getChannel, listChannels } from "../../pipeline/channels.mjs";
 import {
   getEpisode,
@@ -12,6 +13,8 @@ import {
   updateEpisode,
 } from "../../pipeline/episodes.mjs";
 import { normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
+import { scanBgmLibrary } from "../../pipeline/bgm.mjs";
+import { listSafeZonePresets } from "../../pipeline/safe-zones.mjs";
 import { getStylePack, listStylePacks } from "../../pipeline/style-packs.mjs";
 import {
   AI_CONFIG,
@@ -30,12 +33,14 @@ import {
   PROPS_FILE,
   PROVIDER_IDS,
   RUNS_DIR,
+  SAFE_ZONE_SET,
   SCRIPT_FILE,
   SERIES_FILE,
   SLIDES_FILE,
   STAGE_DEFS,
   STYLE_IDS,
   UI_CONFIG,
+  aspectTag,
   broadcast,
   broadcastState,
   deepMerge,
@@ -44,6 +49,7 @@ import {
   hydrateGlobalFromLatestRun,
   isInsideDir,
   loadScript,
+  masterArtifactPaths,
   normalizeDigitalHuman,
   normalizeLayoutConfig,
   planLib,
@@ -75,13 +81,19 @@ import { listMaterials } from "./media.mjs";
 import { motionState, prepState, storyboardStatus } from "./plan-motion.mjs";
 import { defaultQueue } from "./queue.mjs";
 
-export function buildStages(digitalHuman = false, { stopAt = "" } = {}) {
+export function buildStages(digitalHuman = false, { stopAt = "", renderCovers = true, publishPack = true } = {}) {
   if (stopAt === "preview") {
     return [{ ...STAGE_DEFS.storyboard, weight: 100 }];
   }
   const weights = digitalHuman
-    ? { storyboard: 5, voice: 33, digitalHuman: 20, timeline: 5, render: 25, compose: 8, qa: 4 }
-    : { storyboard: 5, voice: 43, timeline: 5, render: 33, compose: 10, qa: 4 };
+    ? { storyboard: 5, voice: 30, digitalHuman: 19, timeline: 5, render: 23, compose: 8, qa: 4 }
+    : { storyboard: 5, voice: 39, timeline: 5, render: 31, compose: 10, qa: 4 };
+  if (renderCovers) weights.cover = 4;
+  if (publishPack) weights.pack = 2;
+  const sum = Object.values(weights).reduce((a, b) => a + b, 0);
+  if (sum !== 100) {
+    weights.render = Math.max(10, weights.render + (100 - sum));
+  }
   return Object.entries(weights).map(([key, weight]) => ({ ...STAGE_DEFS[key], weight }));
 }
 
@@ -144,6 +156,16 @@ export function parseLine(job, stageId, raw) {
 
   if (stageId === 3) {
     if (/Kaggle 账号|参考视频/.test(line)) setProgress(job, 3, 0.08, "准备数字人素材…");
+    if (/余额校验|GPU 库存/.test(line)) setProgress(job, 3, 0.14, "校验 AutoDL 余额与 GPU 库存…");
+    if (/拉起弹性容器|复用运行中弹性容器/.test(line)) setProgress(job, 3, 0.25, "准备 AutoDL 弹性容器…");
+    if (/HeyGem Worker 就绪|样片指纹命中/.test(line)) setProgress(job, 3, 0.35, "HeyGem Worker 就绪…");
+    const hgPct = line.match(/HeyGem 推理进度\s+(\d+)%/);
+    if (hgPct) {
+      const pct = Math.min(1, Math.max(0, Number(hgPct[1]) / 100));
+      setProgress(job, 3, 0.35 + pct * 0.52, `HeyGem 生成中 ${hgPct[1]}%`);
+    }
+    if (/重点幕按需推理完成/.test(line)) setProgress(job, 3, 0.9, "拼接按需数字人片段…");
+    if (/已停止弹性部署/.test(line)) setProgress(job, 3, 0.96, "已释放 AutoDL 弹性容器");
     if (/创建|更新.*数据集/.test(line)) setProgress(job, 3, 0.18, "上传数字人素材…");
     if (/推送 Notebook/.test(line)) setProgress(job, 3, 0.28, "提交 Kaggle 任务…");
     if (/等待运行/.test(line)) setProgress(job, 3, 0.35, "Kaggle GPU 生成中…");
@@ -730,9 +752,10 @@ export function killTree(job) {
   }
 }
 
-export function stageArgs(job, stageId) {
+export function stageArgs(job, stageId, { aspect = "", tag = "" } = {}) {
   const config = job.config;
   const ui = job.ui;
+  const safeZone = SAFE_ZONE_SET.has(ui?.safeZone) ? ui.safeZone : "tri-platform";
   if (stageId === 1) {
     const args = ["pipeline/01_storyboard.mjs", "--script", path.join(job.dir, "script.txt")];
     if (job.planFile) args.push("--plan", job.planFile);
@@ -757,8 +780,11 @@ export function stageArgs(job, stageId) {
   }
   if (stageId === 3) {
     const dh = ui.digitalHuman || {};
+    const queuedCount = defaultQueue.snapshot().counts?.queued || 0;
     const args = [
       "pipeline/digital_human.mjs",
+      "--provider", String(dh.provider || "auto"),
+      "--segment-mode", String(dh.segmentMode || "full"),
       "--reference", String(dh.reference || ""),
       "--voice", path.join(job.dir, "voice.wav"),
       "--variant", DH_VARIANTS.has(dh.variant) ? dh.variant : "closeup",
@@ -767,15 +793,73 @@ export function stageArgs(job, stageId) {
       "--timeout", String(dh.timeoutMin || 120),
     ];
     if (dh.cropPct) args.push("--crop-pct", dh.cropPct);
+    if (queuedCount > 0) args.push("--keep-lease");
     return args;
   }
-  if (stageId === 4) return ["pipeline/03_timeline.mjs"];
-  if (stageId === 5) return ["pipeline/04_render.mjs"];
-  if (stageId === 6) return ["pipeline/05_compose.mjs"];
-  return ["pipeline/06_qa.mjs"];
+  if (stageId === 4) {
+    const args = ["pipeline/03_timeline.mjs", "--safe-zone", safeZone];
+    if (aspect) args.push("--aspect", aspect);
+    if (tag) args.push("--tag", tag);
+    return args;
+  }
+  if (stageId === 5) {
+    const args = ["pipeline/04_render.mjs"];
+    if (tag) args.push("--tag", tag);
+    return args;
+  }
+  if (stageId === 6) {
+    const args = ["pipeline/05_compose.mjs"];
+    if (tag) args.push("--tag", tag);
+    if (job.channelId) args.push("--channel", job.channelId);
+    if (job.bgm?.enabled === false) args.push("--no-bgm");
+    else if (job.bgm?.mood) args.push("--bgm-mood", String(job.bgm.mood));
+    if (Number.isFinite(Number(job.bgm?.volumeDb))) args.push("--bgm-volume", String(job.bgm.volumeDb));
+    if (Number.isFinite(Number(job.bgm?.duckDb))) args.push("--bgm-duck", String(job.bgm.duckDb));
+    return args;
+  }
+  if (stageId === 7) {
+    const args = ["pipeline/06_qa.mjs"];
+    if (tag) args.push("--tag", tag);
+    return args;
+  }
+  if (stageId === 8) {
+    const args = ["pipeline/04b_cover.mjs", "--out-dir", job.dir];
+    if (job.episodeDir) {
+      const pubFile = path.join(job.episodeDir, "contracts", "publish.json");
+      if (fs.existsSync(pubFile)) args.push("--publish", pubFile);
+    }
+    return args;
+  }
+  const args = ["pipeline/05b_publish_pack.mjs", "--artifacts", job.dir];
+  if (job.episodeDir) args.push("--episode-dir", job.episodeDir);
+  else args.push("--out-dir", path.join(job.dir, "deliverables"));
+  const targets = Array.isArray(job.targets) && job.targets.length ? job.targets : [ui?.aspectRatio || "9:16"];
+  args.push("--targets", targets.join(","));
+  return args;
+}
+
+function syncPrimaryMasterAliases(jobDir, tag, stageId) {
+  if (!tag) return;
+  const tagged = masterArtifactPaths(jobDir, tag);
+  const base = masterArtifactPaths(jobDir, "");
+  if (stageId === 4) {
+    copyArtifact(tagged.props, base.props);
+    copyArtifact(tagged.subtitlesAss, base.subtitlesAss);
+    copyArtifact(tagged.subtitlesSrt, base.subtitlesSrt);
+  } else if (stageId === 6) {
+    copyArtifact(tagged.finalVideo, base.finalVideo);
+  } else if (stageId === 7) {
+    copyArtifact(tagged.qaReport, base.qaReport);
+    copyArtifact(tagged.qaContactSheet, base.qaContactSheet);
+    copyArtifact(tagged.coverFrame0, base.coverFrame0);
+  }
 }
 
 export async function executeJob(job) {
+  const targets = Array.isArray(job.targets) && job.targets.length
+    ? job.targets
+    : [job.ui?.aspectRatio || "9:16"];
+  const isDualMaster = targets.length > 1;
   try {
     for (let i = 0; i < job.stages.length; i += 1) {
       const stage = job.stages[i];
@@ -796,7 +880,19 @@ export async function executeJob(job) {
         if (!vs.ok) throw new Error(vs.error || "VoiceStudio 服务不可用");
         if (job.cancelRequested) break;
       }
-      await runStage(job, stage.id, stageArgs(job, stage.id));
+      if (isDualMaster && stage.id >= 4 && stage.id <= 7) {
+        for (let tIdx = 0; tIdx < targets.length; tIdx += 1) {
+          if (job.cancelRequested) break;
+          const aspect = targets[tIdx];
+          const tag = aspectTag(aspect);
+          addLog(job, stage.id, `↳ 母版 [${tag}] (${aspect})`);
+          await runStage(job, stage.id, stageArgs(job, stage.id, { aspect, tag }));
+          if (tIdx === 0) syncPrimaryMasterAliases(job.dir, tag, stage.id);
+        }
+      } else {
+        const singleAspect = targets[0] || "";
+        await runStage(job, stage.id, stageArgs(job, stage.id, { aspect: stage.id === 4 ? singleAspect : "" }));
+      }
       if (job.cancelRequested) {
         stage.status = "canceled";
         break;
@@ -959,6 +1055,13 @@ export function startJob({
     note: "准备中",
     provider: saved.tts.provider,
     styleId: saved.ui.styleId,
+    targets: Array.isArray(input.targets) && input.targets.length
+      ? [...new Set(input.targets.filter((item) => ASPECT_RATIO_IDS.has(item)))]
+      : [saved.ui.aspectRatio || "9:16"],
+    bgm: input.bgm && typeof input.bgm === "object"
+      ? input.bgm
+      : { enabled: true, mood: "auto", volumeDb: -16, duckDb: 16 },
+    renderCovers: input.renderCovers !== false,
     duration: null,
     size: null,
     finalVideo: null,
@@ -972,7 +1075,10 @@ export function startJob({
     reusedStages: [],
     reuseVoiceFrom: null,
     reuseDigitalHumanFrom: null,
-    stages: buildStages(digitalHuman.enabled).map((stage) => ({
+    stages: buildStages(digitalHuman.enabled, {
+      renderCovers: input.renderCovers !== false,
+      publishPack: true,
+    }).map((stage) => ({
       id: stage.id,
       name: stage.name,
       weight: stage.weight,
@@ -1052,6 +1158,8 @@ export function buildEpisodeConfigs(channel, overrideConfig = {}, baseConfigsOve
         : {
             ...(baseUi.digitalHuman || {}),
             enabled: chDh.enabled === true,
+            ...(chDh.provider ? { provider: chDh.provider } : {}),
+            ...(chDh.segmentMode ? { segmentMode: chDh.segmentMode } : {}),
             ...(chDh.reference ? { reference: chDh.reference } : {}),
             ...(chDh.variant ? { variant: chDh.variant } : {}),
           }),
@@ -1087,6 +1195,13 @@ export function buildEpisodeConfigs(channel, overrideConfig = {}, baseConfigsOve
     photoOrientation: PHOTO_ORIENTATION_IDS.has(orientCandidate) ? orientCandidate : "match",
     avoidTextPhotos,
     asrAlign: uiOverride.asrAlign !== undefined ? Boolean(uiOverride.asrAlign) : baseUi.asrAlign === true,
+    safeZone: SAFE_ZONE_SET.has(uiOverride.safeZone)
+      ? uiOverride.safeZone
+      : SAFE_ZONE_SET.has(ch.safeZone)
+        ? ch.safeZone
+        : SAFE_ZONE_SET.has(baseUi.safeZone)
+          ? baseUi.safeZone
+          : "tri-platform",
     layout,
     digitalHuman,
     presetId: typeof baseUi.presetId === "string" ? baseUi.presetId : "",
@@ -1109,7 +1224,37 @@ export function buildEpisodeConfigs(channel, overrideConfig = {}, baseConfigsOve
             : vp.tighten !== false
           : vp.tighten !== false,
   };
-  return { tts, ui, digitalHuman };
+  const overrideTargets = Array.isArray(overrideConfig.targets)
+    ? overrideConfig.targets.filter((item) => ASPECT_RATIO_IDS.has(item))
+    : [];
+  const channelTargets = Array.isArray(ch.targets)
+    ? ch.targets.filter((item) => ASPECT_RATIO_IDS.has(item))
+    : [];
+  const targets = [...new Set(
+    overrideTargets.length
+      ? overrideTargets
+      : uiOverride.aspectRatio
+        ? [ui.aspectRatio]
+        : isDefaultChannel
+          ? channelTargets.length > 1
+            ? channelTargets
+            : [ui.aspectRatio]
+          : channelTargets.length
+            ? channelTargets
+            : [ui.aspectRatio],
+  )];
+  const bgm = {
+    enabled: overrideConfig.bgm?.enabled !== undefined ? overrideConfig.bgm.enabled !== false : ch.bgm?.enabled !== false,
+    mood: String(overrideConfig.bgm?.mood || ch.bgm?.mood || "auto"),
+    volumeDb: Number.isFinite(Number(overrideConfig.bgm?.volumeDb))
+      ? Number(overrideConfig.bgm.volumeDb)
+      : Number(ch.bgm?.volumeDb ?? -16),
+    duckDb: Number.isFinite(Number(overrideConfig.bgm?.duckDb))
+      ? Number(overrideConfig.bgm.duckDb)
+      : Number(ch.bgm?.duckDb ?? 16),
+  };
+  const renderCovers = overrideConfig.renderCovers !== false;
+  return { tts, ui, digitalHuman, targets, bgm, renderCovers };
 }
 
 export function startEpisodeJob(
@@ -1135,7 +1280,7 @@ export function startEpisodeJob(
   const textHash = hashScript(text);
 
   const channel = getChannel(episode.channelId) || getChannel("default");
-  const { tts, ui, digitalHuman } = buildEpisodeConfigs(channel, overrideConfig);
+  const { tts, ui, digitalHuman, targets, bgm, renderCovers } = buildEpisodeConfigs(channel, overrideConfig);
   const previewOnly = stopAt === "preview";
 
   if (!previewOnly) {
@@ -1198,6 +1343,9 @@ export function startEpisodeJob(
     note: previewOnly ? "预生成分镜与预览…" : "准备中",
     provider: tts.provider,
     styleId: ui.styleId,
+    targets,
+    bgm,
+    renderCovers,
     duration: null,
     size: null,
     finalVideo: null,
@@ -1211,7 +1359,11 @@ export function startEpisodeJob(
     reusedStages: [],
     reuseVoiceFrom: null,
     reuseDigitalHumanFrom: null,
-    stages: buildStages(digitalHuman.enabled, { stopAt: previewOnly ? "preview" : "" }).map((stage) => ({
+    stages: buildStages(digitalHuman.enabled, {
+      stopAt: previewOnly ? "preview" : "",
+      renderCovers,
+      publishPack: true,
+    }).map((stage) => ({
       id: stage.id,
       name: stage.name,
       weight: stage.weight,
@@ -1299,17 +1451,23 @@ export function startAgentJob(spec = {}) {
   const motion = uiIn.motion || spec.motion || prevUi.motion;
   const aspectRatio = uiIn.aspectRatio || spec.aspectRatio || prevUi.aspectRatio;
   const photoOrientation = uiIn.photoOrientation || spec.photoOrientation || prevUi.photoOrientation;
+  const safeZone = uiIn.safeZone || spec.safeZone || prevUi.safeZone || "tri-platform";
+  const targetsIn = Array.isArray(spec.targets) ? spec.targets.filter((item) => ASPECT_RATIO_IDS.has(item)) : [];
   const gap = Number(spec.gapSeconds ?? uiIn.gap ?? base.gapSeconds ?? 0.26);
   const config = {
     provider,
     voice: String(spec.voice || ""),
     gapSeconds: gap,
+    targets: targetsIn.length ? [...new Set(targetsIn)] : [ASPECT_RATIO_IDS.has(aspectRatio) ? aspectRatio : "9:16"],
+    renderCovers: spec.renderCovers !== false,
+    bgm: spec.bgm && typeof spec.bgm === "object" ? spec.bgm : undefined,
     ui: {
       styleId: STYLE_IDS.has(styleId) || getStylePack(styleId) ? styleId : "amber",
       mastheadMode: MASTHEAD_MODES.has(mastheadMode) ? mastheadMode : "first",
       motion: MOTION_IDS.has(motion) ? motion : "standard",
       aspectRatio: ASPECT_RATIO_IDS.has(aspectRatio) ? aspectRatio : "9:16",
       photoOrientation: PHOTO_ORIENTATION_IDS.has(photoOrientation) ? photoOrientation : "match",
+      safeZone: SAFE_ZONE_SET.has(safeZone) ? safeZone : "tri-platform",
       avoidTextPhotos:
         uiIn.avoidTextPhotos !== undefined
           ? Boolean(uiIn.avoidTextPhotos)
@@ -1423,6 +1581,8 @@ export function bootstrap() {
     voices: listVoices(),
     avatars: listAvatars(),
     materials: listMaterials(),
+    safeZones: listSafeZonePresets(),
+    bgmLibraryCount: scanBgmLibrary().length,
     layoutPresets: readPresets(),
     stylePacks: listStylePacks(),
     motion: motionState(),
@@ -1434,6 +1594,20 @@ export function bootstrap() {
     active: state.activeJob ? publicJob(state.activeJob) : null,
     latest,
   };
+}
+
+export async function releaseIdleAutoDlLease() {
+  const leaseFile = path.join(PIPELINE_ROOT, "output", ".autodl-lease.json");
+  if (!fs.existsSync(leaseFile)) return { stopped: false };
+  const priv = readPrivate();
+  const autodl = priv.autodl || {};
+  const tokenEnv = String(autodl.tokenEnv || "AUTODL_DEV_TOKEN").trim();
+  const devToken = String(autodl.devToken || process.env[tokenEnv] || "").trim();
+  const mgr = createAutoDlLeaseManager({
+    leaseFile,
+    client: devToken ? createAutoDlClient({ apiBase: autodl.apiBase, devToken }) : null,
+  });
+  return mgr.stopNow().catch(() => ({ stopped: false }));
 }
 
 defaultQueue.setExecutor(
@@ -1451,7 +1625,12 @@ defaultQueue.setExecutor(
       job = startJob(item.payload || {});
     }
     if (typeof onJobCreated === "function") onJobCreated(job);
-    return job.donePromise;
+    return Promise.resolve(job.donePromise).finally(async () => {
+      const remaining = defaultQueue.snapshot().counts?.queued || 0;
+      if (remaining === 0) {
+        await releaseIdleAutoDlLease();
+      }
+    });
   },
   () => {
     if (state.activeJob) {

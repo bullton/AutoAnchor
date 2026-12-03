@@ -88,6 +88,12 @@ export async function handleRunRoutes(req, res, { pathname }) {
           forceAll: body.forceAll === true,
           reuseVoice: body.reuseVoice !== false,
           reuseDigitalHuman: body.reuseDigitalHuman !== false,
+          config: {
+            ...(Array.isArray(body.targets) ? { targets: body.targets } : {}),
+            ...(body.renderCovers !== undefined ? { renderCovers: body.renderCovers !== false } : {}),
+            ...(body.bgm && typeof body.bgm === "object" ? { bgm: body.bgm } : {}),
+            ...(body.safeZone ? { ui: { safeZone: body.safeZone } } : {}),
+          },
           source: "agent",
         },
       });

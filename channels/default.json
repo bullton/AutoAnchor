@@ -19,10 +19,18 @@
   },
   "digitalHuman": {
     "enabled": false,
+    "provider": "auto",
     "reference": "",
-    "variant": "closeup"
+    "variant": "closeup",
+    "segmentMode": "full"
   },
   "safeZone": "tri-platform",
+  "bgm": {
+    "enabled": true,
+    "mood": "auto",
+    "volumeDb": -16,
+    "duckDb": 16
+  },
   "pronunciationDict": {},
   "promptRules": {
     "global": "",

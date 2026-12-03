@@ -1,10 +1,20 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { files, paths } from "./config.mjs";
+import { masterArtifactPaths, paths } from "./config.mjs";
 
-if (!fs.existsSync(files.slidesTimed)) {
-  console.error(`缺少 ${files.slidesTimed}，请先运行 timeline 步骤`);
+function arg(name, fallback = "") {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : fallback;
+}
+
+const tag = arg("tag", "");
+const taggedPaths = masterArtifactPaths(paths.output, tag);
+const propsPath = path.resolve(arg("props", taggedPaths.props));
+const outPath = path.resolve(arg("out", taggedPaths.silentVideo));
+
+if (!fs.existsSync(propsPath)) {
+  console.error(`缺少 ${propsPath}，请先运行 timeline 步骤`);
   process.exit(1);
 }
 
@@ -20,8 +30,8 @@ const args = [
   "render",
   "src/index.ts",
   "OralVideo",
-  files.silentVideo,
-  `--props=${files.slidesTimed}`,
+  outPath,
+  `--props=${propsPath}`,
   "--codec=h264",
   "--crf=18",
   "--pix-fmt=yuv420p",
@@ -39,7 +49,7 @@ function renderOnce() {
   });
 }
 
-console.log("渲染中（首次会下载 Chromium，请耐心等待）...");
+console.log(`渲染中${tag ? ` [${tag}]` : ""}（首次会下载 Chromium，请耐心等待）...`);
 let code = await renderOnce();
 if (code !== 0) {
   console.log("");
@@ -50,4 +60,4 @@ if (code !== 0) {
   console.error(`渲染失败，退出码 ${code}`);
   process.exit(code ?? 1);
 }
-console.log(`渲染完成：${files.silentVideo}`);
+console.log(`渲染完成：${outPath}`);

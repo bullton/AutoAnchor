@@ -361,7 +361,19 @@
         <div class="style-workbench">
           <aside class="style-stage-col">
             <div class="card stage-card">
-              <div class="card-head"><span>分镜预览</span><span class="card-head-tools"><span class="mini-tag">拖动滑杆即时预览</span></span></div>
+              <div class="card-head">
+                <span>分镜预览</span>
+                <span class="card-head-tools">
+                  <select id="safeZoneOverlay" class="mini-select" aria-label="平台安全区叠加" title="预览平台 UI 遮挡与安全区">
+                    <option value="none">安全区：关</option>
+                    <option value="tri-platform">安全区：三平台交集</option>
+                    <option value="douyin">安全区：抖音</option>
+                    <option value="wechat_channels">安全区：视频号</option>
+                    <option value="xiaohongshu">安全区：小红书</option>
+                  </select>
+                  <span class="mini-tag">拖动滑杆即时预览</span>
+                </span>
+              </div>
               <div class="material-preview" id="materialSceneMap"></div>
             </div>
           </aside>
@@ -895,12 +907,14 @@
 
           <div class="card result-card">
             <div class="card-head"><span>成片</span><span class="mini-tag" id="resultTag">—</span></div>
+            <div class="master-switcher hidden" id="resultMasters"></div>
             <div class="result-empty" id="resultEmpty">
               <div class="empty-mark">9:16</div>
               <p>生成完成后在这里直接播放。</p>
             </div>
             <video id="resultVideo" class="result-video hidden" controls playsinline></video>
             <div class="result-meta" id="resultMeta"></div>
+            <div class="cover-gallery hidden" id="coverGallery"></div>
             <div class="qa-card hidden" id="qaCard"></div>
             <div class="review-card hidden" id="reviewCard">
               <div class="card-head">
@@ -1103,10 +1117,17 @@
           </select>
         </label>
         <label class="field"><span>参考音色文件名</span><input id="chVoice" type="text" placeholder="例如 my-voice.wav（相对 assets/voice-ref）" /></label>
-        <label class="field"><span>AI 数字人（Kaggle 口型同步）</span>
+        <label class="field"><span>AI 数字人驱动</span>
           <select id="chDhEnabled">
             <option value="false">关闭（纯图文，不叠人物视频）</option>
-            <option value="true">开启（调用 Kaggle 对口型生成）</option>
+            <option value="true">开启（生成口型同步数字人）</option>
+          </select>
+        </label>
+        <label class="field"><span>数字人算力引擎</span>
+          <select id="chDhProvider">
+            <option value="auto">auto（优先 AutoDL Pro，否则 Kaggle）</option>
+            <option value="autodl-pro">autodl-pro（AutoDL 弹性部署 HeyGem）</option>
+            <option value="kaggle-latentsync">kaggle-latentsync（Kaggle T4 兜底）</option>
           </select>
         </label>
         <label class="field"><span>数字人景别</span>
@@ -1115,7 +1136,46 @@
             <option value="fullbody">fullbody（全身）</option>
           </select>
         </label>
+        <label class="field"><span>数字人推理分段策略</span>
+          <select id="chDhSegmentMode">
+            <option value="full">full（全片整段推理）</option>
+            <option value="active-scenes">active-scenes（仅出镜幕按需切片，省算力）</option>
+          </select>
+        </label>
         <label class="field wide"><span>数字人参考视频文件名</span><input id="chDhReference" type="text" placeholder="可选，例如 ref.mp4（相对 assets/avatar）" /></label>
+        <div class="field">
+          <span>一稿多发母版目标</span>
+          <div class="channel-targets">
+            <label class="check"><input id="chTarget916" type="checkbox" checked />9:16 抖音/视频号</label>
+            <label class="check"><input id="chTarget34" type="checkbox" />3:4 小红书</label>
+          </div>
+        </div>
+        <label class="field"><span>默认安全区策略</span>
+          <select id="chSafeZone">
+            <option value="tri-platform">tri-platform（三平台交集）</option>
+            <option value="douyin">douyin（抖音）</option>
+            <option value="wechat_channels">wechat_channels（视频号）</option>
+            <option value="xiaohongshu">xiaohongshu（小红书）</option>
+            <option value="none">none（关闭避让）</option>
+          </select>
+        </label>
+        <label class="field"><span>BGM 混音与闪避</span>
+          <select id="chBgmEnabled">
+            <option value="true">开启（有曲库时自动轮换闪避）</option>
+            <option value="false">关闭（仅纯人声）</option>
+          </select>
+        </label>
+        <label class="field"><span>BGM 默认情绪</span>
+          <select id="chBgmMood">
+            <option value="auto">auto（随分镜或自动）</option>
+            <option value="calm">calm（舒缓）</option>
+            <option value="tech">tech（科技）</option>
+            <option value="upbeat">upbeat（明快）</option>
+            <option value="dramatic">dramatic（紧张）</option>
+            <option value="warm">warm（温暖）</option>
+          </select>
+        </label>
+        <label class="field wide"><span>频道读音词典（每行 词=读音，仅影响配音不改字幕）</span><textarea id="chPronDict" rows="2" placeholder="例如：&#10;银行=yin2 hang2&#10;重复=chong2 fu4"></textarea></label>
         <label class="field wide"><span>分镜 Prompt 规范</span><textarea id="chPromptStoryboard" rows="2" placeholder="可选，附加到该频道分镜约束"></textarea></label>
       </div>
       <footer class="reset-foot">

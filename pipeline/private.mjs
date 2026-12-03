@@ -64,6 +64,26 @@ const EMPTY = {
     queueTimeoutMin: 3,
     queueRetries: 3,
   },
+  autodl: {
+    apiBase: "https://api.autodl.com",
+    devToken: "",
+    tokenEnv: "AUTODL_DEV_TOKEN",
+    imageUuid: "",
+    dcList: ["westDC2", "westDC3", "beijingDC2"],
+    gpuNameSet: ["RTX 4090", "RTX 4090D", "RTX 3090"],
+    cudaFrom: 117,
+    cudaTo: 128,
+    gpuNum: 1,
+    minBalance: 5,
+    maxPricePerHour: 3.5,
+    workerPort: 8383,
+    workerBaseUrl: "",
+    workerCmd: "python /app/autodl_heygem_worker.py --port 8383",
+    idleTimeoutSec: 180,
+    reuseContainer: true,
+    sampleStrategy: "fingerprint-upload",
+    segmentMode: "full",
+  },
   ai: {
     enabled: false,
     baseUrl: "https://api.openai.com/v1",
@@ -216,7 +236,12 @@ export function maskedPrivate() {
   const hasApiKey = Boolean(String(ai.apiKey || "").trim());
   if (ai.apiKey) ai.apiKey = "";
   ai.hasApiKey = hasApiKey;
-  return { ...priv, runtime: runtimeState(priv), ai };
+  const autodl = { ...(priv.autodl || {}) };
+  const envToken = autodl.tokenEnv ? process.env[autodl.tokenEnv] : process.env.AUTODL_DEV_TOKEN;
+  const hasDevToken = Boolean(String(autodl.devToken || "").trim() || String(envToken || "").trim());
+  if (autodl.devToken) autodl.devToken = "";
+  autodl.hasDevToken = hasDevToken;
+  return { ...priv, runtime: runtimeState(priv), ai, autodl };
 }
 
 export function setupState() {
@@ -259,6 +284,14 @@ export function setupState() {
       token: "",
       hasKey: Boolean(String(priv.kaggle?.key || "").trim()),
       hasToken: Boolean(String(priv.kaggle?.token || "").trim()),
+    },
+    autodl: {
+      ...(priv.autodl || {}),
+      devToken: "",
+      hasDevToken: Boolean(
+        String(priv.autodl?.devToken || "").trim()
+        || String(process.env[priv.autodl?.tokenEnv || "AUTODL_DEV_TOKEN"] || "").trim(),
+      ),
     },
     ai: { ...(priv.ai || {}), apiKey: "", hasApiKey: Boolean(priv.ai?.apiKey) },
     checks,

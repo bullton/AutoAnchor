@@ -550,6 +550,10 @@ const state = {
   inputMaterialId: "",
   layoutPresets: [],
   stylePacks: [],
+  safeZones: [],
+  safeZoneOverlay: "none",
+  activeMasterTag: "",
+  sentenceAudio: null,
   avatarBusy: false,
   materialBusy: false,
   voiceUploadFromInput: false,
@@ -2182,7 +2186,13 @@ function renderScriptStats() {
     : "—";
   $("#statProvider").textContent = PROVIDERS[state.config.provider]?.short || "—";
   $("#sentenceList").innerHTML = lines.length
-    ? lines.map((line) => `<li>${esc(line)}</li>`).join("")
+    ? lines
+        .map(
+          (line, idx) =>
+            `<li><div class="sentence-row"><span class="sentence-text">${esc(line)}</span>` +
+            `<button class="btn-tts-line" type="button" data-tts-preview="${idx}" title="点击试听该句（按住 Shift 强制重配）">试听</button></div></li>`,
+        )
+        .join("")
     : `<li class="empty">还没有文案。</li>`;
 }
 
@@ -4040,6 +4050,54 @@ function previewVariantBody(scene, pal, look, geom = {}) {
   return `<div style="display:flex;flex-direction:column;width:100%;gap:18px">${list.map((t, i) => `<div style="border-left:3px solid ${i === 0 ? pal.accent : pal.line};padding-left:24px;margin-top:10px;font-size:${i === 0 ? Math.round(previewFitTextSize(t, 48, 66, availW, 2, 30) * sDs) : Math.round(previewFitTextSize(t, 40, 48, availW, 2, 30) * sDs)}px;line-height:1.45;font-weight:${i === 0 ? 700 : 500};color:${i === 0 ? pal.ink : pal.inkDim};text-shadow:0 2px 18px rgba(0,0,0,0.6);overflow-wrap:break-word">${hl(t)}</div>`).join("")}</div>`;
 }
 
+function resolvePreviewSceneLayout(layout, scene, cm) {
+  const av = scene?.avatar;
+  if (!layout || layout.mode === "none" || !layout.avatar?.src || !av || typeof av !== "object") {
+    return layout;
+  }
+  const preset = String(av.preset || "").trim();
+  if (preset === "hidden") {
+    return { ...layout, avoid: false, _hiddenScene: true };
+  }
+  const nextAvatar = { ...layout.avatar };
+  const isThreeFour = cm.width < cm.height && Math.abs(cm.width / cm.height - 0.75) < 0.04;
+  if (preset === "hero-full") {
+    nextAvatar.x = 0.5;
+    nextAvatar.y = 0.5;
+    nextAvatar.width = 1;
+    nextAvatar.shape = "square";
+    nextAvatar.fit = "cover";
+    nextAvatar.borderWidth = 0;
+  } else if (preset === "half-split") {
+    nextAvatar.x = 0.5;
+    nextAvatar.y = isThreeFour ? 0.78 : 0.77;
+    nextAvatar.width = isThreeFour ? 0.88 : 0.92;
+    nextAvatar.shape = av.shape || "rounded";
+    nextAvatar.fit = "cover";
+  } else if (preset === "corner-pip") {
+    nextAvatar.x = isThreeFour ? 0.8 : 0.79;
+    nextAvatar.y = 0.76;
+    nextAvatar.width = isThreeFour ? 0.28 : 0.3;
+    nextAvatar.shape = av.shape || "circle";
+    nextAvatar.fit = "cover";
+  } else if (preset === "bottom-center") {
+    nextAvatar.x = 0.5;
+    nextAvatar.y = isThreeFour ? 0.79 : 0.78;
+    nextAvatar.width = isThreeFour ? 0.4 : 0.44;
+    nextAvatar.shape = av.shape || "rounded";
+  }
+  if (Number.isFinite(Number(av.x))) nextAvatar.x = Number(av.x);
+  if (Number.isFinite(Number(av.y))) nextAvatar.y = Number(av.y);
+  if (Number.isFinite(Number(av.width))) nextAvatar.width = Number(av.width);
+  if (av.shape) nextAvatar.shape = av.shape;
+  return {
+    ...layout,
+    avoid: preset === "hero-full" ? false : layout.avoid,
+    avatar: nextAvatar,
+    _zLayer: av.zLayer || "front",
+  };
+}
+
 function previewSceneHtml(scene, styleOverride) {
   const pal = previewPalette();
   const spec = previewCanvasSpec();
@@ -4049,7 +4107,8 @@ function previewSceneHtml(scene, styleOverride) {
   const material = Boolean(scene && scene.photoSource === "material" && scene.layout !== "closing");
   const style = normalizeSceneLayoutClient(styleOverride || scene?.layoutStyle);
   const preset = material ? style.preset : "full";
-  const layout = state.dirty ? uiLayout() : state.motion?.layout || uiLayout();
+  const baseLayout = state.dirty ? uiLayout() : state.motion?.layout || uiLayout();
+  const layout = resolvePreviewSceneLayout(baseLayout, scene, cm);
   const box = previewSafeBox(layout, cm);
   const topBoxTop = Math.round(cm.titleH * (500 / 590));
   const photoBox = preset === "top"
@@ -4151,7 +4210,7 @@ function previewSceneHtml(scene, styleOverride) {
         innerBody +
       '</div>' +
     '</div>' +
-    previewAvatar(layout, cm) +
+    (layout._hiddenScene ? "" : previewAvatar(layout, cm)) +
     previewSubtitle(layout, scene, cm) +
   '</div>';
 }
@@ -4176,9 +4235,50 @@ function previewSceneSource(scene) {
   return scene.photoKey ? `网络图 · ${scene.photoKey}` : "内置版式";
 }
 
+function safeZoneOverlayHtml() {
+  const zoneId = state.safeZoneOverlay || "none";
+  if (zoneId === "none") return "";
+  const spec = previewCanvasSpec();
+  const is34 = spec.aspectRatio === "3:4";
+  const presets = {
+    douyin: { top: 0.11, bottom: 0.2, right: 0.14, rTop: 0.4, rBot: 0.82 },
+    wechat_channels: { top: 0.1, bottom: 0.21, right: 0.13, rTop: 0.45, rBot: 0.8, centerAspect: 6 / 7 },
+    xiaohongshu: is34
+      ? { top: 0.08, bottom: 0.15, right: 0.11, rTop: 0.5, rBot: 0.85 }
+      : { top: 0.1, bottom: 0.19, right: 0.13, rTop: 0.46, rBot: 0.82 },
+  };
+  let prof;
+  if (zoneId === "tri-platform") {
+    prof = {
+      top: Math.max(presets.douyin.top, presets.wechat_channels.top, presets.xiaohongshu.top),
+      bottom: Math.max(presets.douyin.bottom, presets.wechat_channels.bottom, presets.xiaohongshu.bottom),
+      right: Math.max(presets.douyin.right, presets.wechat_channels.right, presets.xiaohongshu.right),
+      rTop: Math.min(presets.douyin.rTop, presets.wechat_channels.rTop, presets.xiaohongshu.rTop),
+      rBot: Math.max(presets.douyin.rBot, presets.wechat_channels.rBot, presets.xiaohongshu.rBot),
+      centerAspect: 6 / 7,
+    };
+  } else {
+    prof = presets[zoneId];
+  }
+  if (!prof) return "";
+  const pct = (n) => `${(n * 100).toFixed(2)}%`;
+  let cropHtml = "";
+  if (prof.centerAspect) {
+    const ch = Math.min(1, spec.width / spec.height / prof.centerAspect);
+    const topPct = ((1 - ch) / 2) * 100;
+    cropHtml = `<div class="sz-crop" style="left:0;right:0;top:${topPct.toFixed(2)}%;height:${(ch * 100).toFixed(2)}%"><span>微信转发裁剪区 (6:7)</span></div>`;
+  }
+  return `<div class="safe-zone-overlay" aria-hidden="true">` +
+    `<div class="sz-occ" style="left:0;right:0;top:0;height:${pct(prof.top)}">顶部 UI 遮挡区</div>` +
+    `<div class="sz-occ" style="left:0;right:0;bottom:0;height:${pct(prof.bottom)}">底部文案 / 昵称区</div>` +
+    `<div class="sz-occ" style="right:0;top:${pct(prof.rTop)};width:${pct(prof.right)};height:${pct(prof.rBot - prof.rTop)}">互动区</div>` +
+    cropHtml +
+    `</div>`;
+}
+
 function previewCanvasMarkup(scene, styleOverride) {
   const spec = previewCanvasSpec();
-  return `<div class="mp-canvas" style="width:${spec.width}px;height:${spec.height}px">${previewSceneHtml(scene, styleOverride)}</div>`;
+  return `<div class="mp-canvas" style="width:${spec.width}px;height:${spec.height}px">${previewSceneHtml(scene, styleOverride)}</div>${safeZoneOverlayHtml()}`;
 }
 
 function fitMaterialPreview() {
@@ -5197,6 +5297,7 @@ function applyJob(job) {
     const mh = job.qa?.metrics?.height || 1920;
     const mfps = job.qa?.metrics?.fps || 30;
     $("#resultMeta").textContent = `时长 ${fmtDur(job.duration)} · 大小 ${fmtSize(job.size)} · ${mw}×${mh} · ${mfps}fps`;
+    renderResultMastersAndCovers(job);
     renderQaCard(job);
     if (!job.qa && state.qaFetchedFor !== job.id) {
       state.qaFetchedFor = job.id;
@@ -5226,6 +5327,71 @@ function applyJob(job) {
   $("#openFolder").disabled = false;
 
   updateRunButtons();
+}
+
+function renderResultMastersAndCovers(source) {
+  const mastersEl = $("#resultMasters");
+  const coverEl = $("#coverGallery");
+  if (!mastersEl || !coverEl) return;
+  if (!source) {
+    mastersEl.classList.add("hidden");
+    mastersEl.innerHTML = "";
+    coverEl.classList.add("hidden");
+    coverEl.innerHTML = "";
+    return;
+  }
+
+  const ep = source.episode || (source.episodeId ? source : null);
+  const isEp = Boolean(ep?.id && ep?.channelId);
+  const baseUrl = isEp
+    ? `/media/episode/${encodeURIComponent(ep.channelId)}/${encodeURIComponent(ep.id)}`
+    : source.id
+      ? `/media/run/${encodeURIComponent(source.id)}`
+      : "";
+
+  const masters = Array.isArray(source.masters) && source.masters.length
+    ? source.masters
+    : (Array.isArray(source.targets) && source.targets.length > 1
+        ? source.targets.map((ar) => {
+            const tag = String(ar).replace(":", "x");
+            return { tag, aspectRatio: ar, filename: `video_${tag}.mp4`, url: baseUrl ? `${baseUrl}/video_${tag}.mp4` : "" };
+          })
+        : []);
+
+  if (masters.length > 1 && baseUrl) {
+    const activeTag = state.activeMasterTag || masters[0].tag;
+    mastersEl.classList.remove("hidden");
+    mastersEl.innerHTML = masters
+      .map(
+        (m) =>
+          `<button class="master-pill${m.tag === activeTag ? " active" : ""}" data-master-tag="${esc(m.tag)}" data-master-url="${esc(U(m.url))}" data-master-ar="${esc(m.aspectRatio)}" type="button">${esc(m.aspectRatio)} (${esc(m.filename)})</button>`,
+      )
+      .join("");
+  } else {
+    mastersEl.classList.add("hidden");
+    mastersEl.innerHTML = "";
+  }
+
+  const covers = Array.isArray(source.covers) && source.covers.length
+    ? source.covers
+    : [
+        { id: "xhs_3x4", label: "小红书 3:4", url: baseUrl ? `${baseUrl}/cover_xhs_3x4.png` : "" },
+        { id: "wx_3x4", label: "视频号 3:4", url: baseUrl ? `${baseUrl}/cover_wx_3x4.png` : "" },
+        { id: "dy_9x16", label: "抖音 9:16", url: baseUrl ? `${baseUrl}/cover_dy_9x16.png` : "" },
+      ];
+  if (baseUrl && source.renderCovers !== false && covers.length) {
+    coverEl.classList.remove("hidden");
+    coverEl.innerHTML = `<div class="card-head"><span>自动封面预览</span><span class="mini-tag">CoverImage</span></div>
+      <div class="cover-gallery-grid">${covers
+        .map(
+          (c) =>
+            `<a class="cover-thumb" href="${esc(U(c.url))}" target="_blank" rel="noopener"><img src="${esc(U(c.url))}" alt="${esc(c.label || c.id)}" loading="lazy" onerror="this.closest('.cover-thumb').style.display='none'" /><span>${esc(c.label || c.id)}</span></a>`,
+        )
+        .join("")}</div>`;
+  } else {
+    coverEl.classList.add("hidden");
+    coverEl.innerHTML = "";
+  }
 }
 
 function renderQaCard(job) {
@@ -5293,6 +5459,8 @@ function resetRunUI() {
   $("#downloadVideo").classList.add("hidden");
   $("#resultTag").textContent = "—";
   $("#resultMeta").textContent = "";
+  $("#resultMasters")?.classList.add("hidden");
+  $("#coverGallery")?.classList.add("hidden");
   renderQaCard(null);
   $("#logDownload").removeAttribute("href");
   $("#openFolder").disabled = true;
@@ -6849,9 +7017,9 @@ function renderReviewAndPublish() {
     pubEl.innerHTML = `
       <div class="card-head"><span>三平台发布文案预览</span><span class="mini-tag">publish.pack.v1</span></div>
       <div class="publish-grid">
-        <div class="publish-box"><b>小红书</b><div>${esc(pub.xiaohongshu?.title || "—")}</div><div class="muted small">${esc((pub.xiaohongshu?.body || "").slice(0, 120))}</div></div>
-        <div class="publish-box"><b>视频号</b><div>${esc(pub.wechat_channels?.title || "—")}</div><div class="muted small">${esc(pub.wechat_channels?.shortDesc || "")}</div></div>
-        <div class="publish-box"><b>抖音</b><div>${esc(pub.douyin?.title || "—")}</div><div class="muted small">${esc(pub.douyin?.pinnedComment ? `置顶：${pub.douyin.pinnedComment}` : "")}</div></div>
+        <div class="publish-box"><div class="publish-box-head"><b>小红书</b><button class="btn tiny ghost" data-copy-platform="xiaohongshu" type="button">复制</button></div><div>${esc(pub.xiaohongshu?.title || "—")}</div><div class="muted small">${esc((pub.xiaohongshu?.body || "").slice(0, 120))}</div></div>
+        <div class="publish-box"><div class="publish-box-head"><b>视频号</b><button class="btn tiny ghost" data-copy-platform="wechat_channels" type="button">复制</button></div><div>${esc(pub.wechat_channels?.title || "—")}</div><div class="muted small">${esc(pub.wechat_channels?.shortDesc || "")}</div></div>
+        <div class="publish-box"><div class="publish-box-head"><b>抖音</b><button class="btn tiny ghost" data-copy-platform="douyin" type="button">复制</button></div><div>${esc(pub.douyin?.title || "—")}</div><div class="muted small">${esc(pub.douyin?.pinnedComment ? `置顶：${pub.douyin.pinnedComment}` : "")}</div></div>
       </div>`;
   } else {
     pubEl.classList.add("hidden");
@@ -6978,8 +7146,22 @@ function openChannelModal() {
     $("#chProvider").value = ch.voiceProfile?.provider || "voicestudio";
     $("#chVoice").value = ch.voiceProfile?.voice || "";
     $("#chDhEnabled").value = ch.digitalHuman?.enabled ? "true" : "false";
+    if ($("#chDhProvider")) $("#chDhProvider").value = ch.digitalHuman?.provider || "auto";
+    if ($("#chDhSegmentMode")) $("#chDhSegmentMode").value = ch.digitalHuman?.segmentMode || "full";
     if ($("#chDhVariant")) $("#chDhVariant").value = ch.digitalHuman?.variant || "closeup";
     if ($("#chDhReference")) $("#chDhReference").value = ch.digitalHuman?.reference || "";
+    const targets = Array.isArray(ch.targets) && ch.targets.length ? ch.targets : [ch.aspectRatio || "9:16"];
+    if ($("#chTarget916")) $("#chTarget916").checked = targets.includes("9:16");
+    if ($("#chTarget34")) $("#chTarget34").checked = targets.includes("3:4");
+    if ($("#chSafeZone")) $("#chSafeZone").value = ch.safeZone || "tri-platform";
+    if ($("#chBgmEnabled")) $("#chBgmEnabled").value = ch.bgm?.enabled === false ? "false" : "true";
+    if ($("#chBgmMood")) $("#chBgmMood").value = ch.bgm?.mood || "auto";
+    if ($("#chPronDict")) {
+      const dict = ch.pronunciationDict && typeof ch.pronunciationDict === "object" ? ch.pronunciationDict : {};
+      $("#chPronDict").value = Object.entries(dict)
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n");
+    }
     $("#chPromptStoryboard").value = ch.promptRules?.storyboard || "";
     $("#channelDeleteBtn").disabled = ch.id === "default";
   }
@@ -6998,6 +7180,21 @@ async function saveChannelFromModal() {
     toast("请填写频道 ID", "error");
     return;
   }
+  const targets = [];
+  if ($("#chTarget916")?.checked) targets.push("9:16");
+  if ($("#chTarget34")?.checked) targets.push("3:4");
+  const primaryAspect = $("#chAspect").value;
+  if (!targets.length) targets.push(primaryAspect);
+  const pronunciationDict = {};
+  for (const line of String($("#chPronDict")?.value || "").split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const eq = clean.indexOf("=");
+    if (eq <= 0) continue;
+    const k = clean.slice(0, eq).trim();
+    const v = clean.slice(eq + 1).trim();
+    if (k && v) pronunciationDict[k] = v;
+  }
   try {
     const res = await api("/api/channels", {
       method: "POST",
@@ -7005,14 +7202,25 @@ async function saveChannelFromModal() {
         id,
         name: $("#chName").value.trim() || id,
         styleId: $("#chStyle").value,
-        aspectRatio: $("#chAspect").value,
+        aspectRatio: primaryAspect,
+        targets,
         motion: $("#chMotion").value,
+        safeZone: $("#chSafeZone")?.value || "tri-platform",
+        bgm: {
+          enabled: $("#chBgmEnabled")?.value !== "false",
+          mood: $("#chBgmMood")?.value || "auto",
+          volumeDb: -16,
+          duckDb: 16,
+        },
+        pronunciationDict,
         voiceProfile: {
           provider: $("#chProvider").value,
           voice: $("#chVoice").value.trim(),
         },
         digitalHuman: {
           enabled: $("#chDhEnabled").value === "true",
+          provider: $("#chDhProvider")?.value || "auto",
+          segmentMode: $("#chDhSegmentMode")?.value || "full",
           variant: $("#chDhVariant")?.value || "closeup",
           reference: ($("#chDhReference")?.value || "").trim(),
         },
@@ -7107,6 +7315,13 @@ async function selectEpisode(episodeId) {
           qa: detail.qaReport,
         });
       }
+      api(`/api/episodes/${encodeURIComponent(detail.episode.id)}/qa`)
+        .then((qaData) => {
+          if (state.activeEpisode?.episode?.id === detail.episode.id) {
+            renderResultMastersAndCovers({ ...qaData, episode: detail.episode });
+          }
+        })
+        .catch(() => renderResultMastersAndCovers(detail));
     }
   } catch (err) {
     toast(err.message, "error");
@@ -7298,6 +7513,88 @@ function bindM1() {
 
   $("#reviewApproveBtn")?.addEventListener("click", () => submitEpisodeReview("approve"));
   $("#reviewRejectBtn")?.addEventListener("click", () => submitEpisodeReview("reject"));
+  $("#safeZoneOverlay")?.addEventListener("change", (event) => {
+    state.safeZoneOverlay = event.target.value || "none";
+    refreshPreviewCanvas();
+  });
+  $("#sentenceList")?.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-tts-preview]");
+    if (!btn || !state.online) return;
+    const idx = Number(btn.dataset.ttsPreview);
+    const { lines } = scriptStats();
+    const text = lines[idx];
+    if (!text) return;
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "配音中…";
+    try {
+      const res = await api("/api/tts/preview-sentence", {
+        method: "POST",
+        body: JSON.stringify({
+          text,
+          channelId: state.activeChannelId || "default",
+          episodeId: state.activeEpisodeId || "",
+          provider: state.config.provider,
+          force: event.shiftKey,
+        }),
+      });
+      if (state.sentenceAudio) {
+        state.sentenceAudio.pause();
+      }
+      state.sentenceAudio = new Audio(U(res.audioUrl));
+      void state.sentenceAudio.play();
+      toast(`${res.cached ? "命中句级缓存" : "单句新合成"}（${Number(res.duration || 0).toFixed(2)}s）`, "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
+  });
+  $("#resultMasters")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-master-tag]");
+    if (!btn) return;
+    const tag = btn.dataset.masterTag;
+    const url = btn.dataset.masterUrl;
+    const ar = btn.dataset.masterAr;
+    state.activeMasterTag = tag;
+    $("#resultMasters")
+      ?.querySelectorAll(".master-pill")
+      .forEach((el) => el.classList.toggle("active", el.dataset.masterTag === tag));
+    const video = $("#resultVideo");
+    if (video && url) {
+      video.setAttribute("src", url);
+      syncResultVideoFrame(video, { aspectRatio: ar });
+      video.load();
+      void video.play().catch(() => {});
+    }
+    const dl = $("#downloadVideo");
+    if (dl && url) {
+      dl.setAttribute("href", `${url}?download=1`);
+      dl.setAttribute("download", `video_${tag}.mp4`);
+    }
+  });
+  $("#publishPreview")?.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-copy-platform]");
+    if (!btn) return;
+    const key = btn.dataset.copyPlatform;
+    const pub = state.activeEpisode?.contracts?.publish?.platforms;
+    const item = pub?.[key];
+    if (!item) return;
+    const tags = (item.tags || item.hashtags || []).map((t) => `#${String(t).replace(/^#+/, "")}`).join(" ");
+    const text =
+      key === "xiaohongshu"
+        ? `${item.title || ""}\n\n${item.body || ""}\n\n${tags}`.trim()
+        : key === "wechat_channels"
+          ? `${item.title || ""}\n\n${item.shortDesc || ""}\n\n${tags}`.trim()
+          : `${item.title || ""}\n\n${tags}${item.pinnedComment ? `\n\n置顶评论：${item.pinnedComment}` : ""}`.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("已复制平台发布文案到剪贴板", "ok");
+    } catch {
+      toast("复制失败，请手动选中复制", "error");
+    }
+  });
 }
 
 async function init() {
@@ -7328,6 +7625,7 @@ async function init() {
     state.runPlan = data.runPlan || null;
     state.layoutPresets = data.layoutPresets || [];
     state.stylePacks = data.stylePacks || [];
+    state.safeZones = data.safeZones || [];
     state.motion = data.motion || state.motion;
     if (data.promptRules) {
       state.promptRules = {

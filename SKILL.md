@@ -53,7 +53,7 @@ SKILL.md          本文件
 3. **宿主 Agent 推理生成 6 大认知契约（绑定同一 `scriptHash`）**：
    在外部工作区直接生成以下 JSON 文件（均经 `pipeline/contracts.mjs` 统一校验；其中 **CP2 / CP3 / CP4 / CP5 当前阶段直接驱动出片，CP1 / CP6 已完成校验与持久化并预留给后续阶段自动消费**）：
    - **CP1 `script.review.v1`**（可选 · 预留消费）：口播Hook评分、敏感词/多音字提示与清洗建议。
-   - **CP2 `storyboard.plan.v1`**（核心 · 已生效）：分镜方案，严格遵循 [pipeline/prompts/director.v1.md](file:///d:/oral-video-studio/pipeline/prompts/director.v1.md) 与 `pipeline/plan.mjs`（10 幕角色 × 24 构图变体，连续覆盖全部分句，第 1 幕 `hook`、末幕 `closing`，相邻变体不重复）。
+   - **CP2 `storyboard.plan.v1`**（核心 · 已生效）：分镜方案，严格遵循 [pipeline/prompts/director.v1.md](file:///d:/oral-video-studio/pipeline/prompts/director.v1.md) 与 `pipeline/plan.mjs`（10 幕角色 × 24 构图变体，连续覆盖全部分句，第 1 幕 `hook`、末幕 `closing`，相邻变体不重复；支持每幕可选 `avatar.preset`: `hero-full / half-split / corner-pip / bottom-center / hidden` 与 `zLayer`）。
    - **CP3 `motion.plan.v1`**（核心 · 已生效）：逐幕动效方案（`theme`, `summary`, `recipes`, `assignments`），写入后自动跳过项目内置 LLM 请求。
    - **CP4 `media.review.v1`**（可选 · 已生效）：看图复核后对特定幕的换词（`replace`/`reject` 自动穿透旧图缓存）或指定本地图修补。
    - **CP5 `publish.pack.v1`**（推荐 · 已生效）：小红书 / 视频号 / 抖音三平台标题、正文、标签与置顶评论。
@@ -92,9 +92,9 @@ SKILL.md          本文件
 | `create-episode` | `--channel <id> (--script-file <path> \| --script <text>) [--title <str>] [--tagline <str>] [--episode-id <id>] [--workspace <dir>] [--no-workspace-sync]` |
 | `apply-contracts` | `--episode <id> [--review <f>] [--plan <f>] [--motion <f>] [--media-review <f>] [--publish <f>] [--qa-action <f>] [--no-preview]` |
 | `inspect-media` | `--episode <id>` 返回每幕配图路径、尺寸与来源元数据 |
-| `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |
+| `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--targets <9:16,3:4>] [--safe-zone <id>] [--no-covers] [--no-bgm] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |
 | `queue-status` | `[--episode <id>]` 查询队列排队与单集进度 |
-| `inspect-qa` | `--episode <id>` 读取 QA 报告、首帧封面图、关键帧拼图、成片路径与审片状态 |
+| `inspect-qa` | `--episode <id>` 读取 QA 报告、多母版成片、自动封面图、关键帧拼图与交付清单 |
 | `resolve-review` | `--episode <id> [--note <str>]` 显式标记待处理审片意见已解决并消警 |
 
 ## 安装与环境配置

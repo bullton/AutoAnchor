@@ -11,6 +11,9 @@
 
 import { normalizeMultilineTitle } from "./props-shared.mjs";
 import { resolveVideoSpec } from "./config.mjs";
+import { AVATAR_PRESETS, AVATAR_ZLAYERS } from "./avatar-staging.mjs";
+
+export { AVATAR_PRESETS, AVATAR_ZLAYERS };
 
 export const PLAN_VERSION = "storyboard.plan.v1";
 export const INPUT_VERSION = "director.input.v1";
@@ -261,9 +264,14 @@ export function normalizeScene(item, sentenceCount = Infinity, warnings = null, 
   let avatar = null;
   if (item.avatar && typeof item.avatar === "object" && !Array.isArray(item.avatar)) {
     const av = item.avatar;
-    const preset = clean(av.preset, 24);
+    const rawPreset = clean(av.preset, 24);
+    const preset = AVATAR_PRESETS.includes(rawPreset) ? rawPreset : "";
+    if (!preset && rawPreset && Array.isArray(warnings)) {
+      warnings.push(`${prefix}无效 avatar.preset "${rawPreset}" 已忽略`);
+    }
     const shape = clean(av.shape, 16);
-    const zLayer = clean(av.zLayer, 16);
+    const rawZLayer = clean(av.zLayer, 16);
+    const zLayer = AVATAR_ZLAYERS.includes(rawZLayer) ? rawZLayer : "";
     const num = (v, min, max) => {
       const n = Number(v);
       return Number.isFinite(n) ? Math.round(Math.min(max, Math.max(min, n)) * 1000) / 1000 : undefined;

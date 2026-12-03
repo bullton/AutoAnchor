@@ -67,6 +67,9 @@
 - `transition` ∈ `cut / fade / push / blur / wipe / scale / flash`。
 - `focal` ∈ `title / number / quote / keyword / photo`。
 - `pace` ∈ `fast / steady / calm`。
+- 可选每幕 `avatar`（开启数字人时动态控制出镜形态）：
+  - `preset` ∈ `hero-full / half-split / corner-pip / bottom-center / hidden`（支持首幕全屏出镜、数据/图表幕缩小为角落画中画或隐藏纯动画，12 帧平滑补间过渡）
+  - 可选 `x` / `y` / `width`（`0–1` 归一化坐标与宽度占比）、`shape`（`rounded / circle / ellipse / square`）、`zLayer` ∈ `front / behind-text`
 - `title`（每幕标题）：8-18 个汉字的高信息密度短句（不要复述原文整句，不要书名号）；超过 10 字时可用 `\n` 主动断成 2 行，且必须落在完整词边界，绝不截断词语。
 - `bullets` 最多 3 条，每条 ≤ 24 字（不加数字序号）。
 - `media.photoQuery` 优先写 **中文检索词**（2–4 个精准中文关键词，空格分隔），并遵循分幕贴题铁律：

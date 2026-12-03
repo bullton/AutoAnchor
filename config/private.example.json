@@ -34,6 +34,26 @@
     "accelerator": "NvidiaTeslaT4",
     "timeoutMin": 120
   },
+  "autodl": {
+    "apiBase": "https://api.autodl.com",
+    "devToken": "",
+    "tokenEnv": "AUTODL_DEV_TOKEN",
+    "imageUuid": "",
+    "dcList": ["westDC2", "westDC3", "beijingDC2"],
+    "gpuNameSet": ["RTX 4090", "RTX 4090D", "RTX 3090"],
+    "cudaFrom": 117,
+    "cudaTo": 128,
+    "gpuNum": 1,
+    "minBalance": 5,
+    "maxPricePerHour": 3.5,
+    "workerPort": 8383,
+    "workerBaseUrl": "",
+    "workerCmd": "python /app/autodl_heygem_worker.py --port 8383",
+    "idleTimeoutSec": 180,
+    "reuseContainer": true,
+    "sampleStrategy": "fingerprint-upload",
+    "segmentMode": "full"
+  },
   "tts": {
     "provider": "voicestudio",
     "voicestudio": {

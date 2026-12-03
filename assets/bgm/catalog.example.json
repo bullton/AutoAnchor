@@ -1,0 +1,11 @@
+{
+  "tracks": [
+    {
+      "file": "example-tech-pulse.mp3",
+      "mood": "tech",
+      "title": "示例科技节奏（请替换为自有免版权音频）",
+      "author": "Your Studio",
+      "license": "Royalty-Free"
+    }
+  ]
+}

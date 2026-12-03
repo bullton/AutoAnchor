@@ -50,6 +50,38 @@ export const ASPECT_PRESETS = {
 export const ASPECT_RATIOS = Object.keys(ASPECT_PRESETS);
 export const PHOTO_ORIENTATIONS = ["match", "portrait", "landscape", "any"];
 
+export function aspectTag(aspectRatio = "9:16") {
+  const clean = String(aspectRatio || "9:16").trim().replaceAll(":", "x").replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean || "9x16";
+}
+
+export function masterArtifactPaths(outDir = paths.output, tag = "") {
+  const base = path.resolve(outDir || paths.output);
+  const cleanTag = String(tag || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!cleanTag) {
+    return {
+      props: path.join(base, "props.json"),
+      subtitlesAss: path.join(base, "subtitles.ass"),
+      subtitlesSrt: path.join(base, "subtitles.srt"),
+      silentVideo: path.join(base, "slides.mp4"),
+      finalVideo: path.join(base, "final.mp4"),
+      qaReport: path.join(base, "qa-report.json"),
+      qaContactSheet: path.join(base, "qa-contact-sheet.jpg"),
+      coverFrame0: path.join(base, "cover-frame0.jpg"),
+    };
+  }
+  return {
+    props: path.join(base, `props.${cleanTag}.json`),
+    subtitlesAss: path.join(base, `subtitles.${cleanTag}.ass`),
+    subtitlesSrt: path.join(base, `subtitles.${cleanTag}.srt`),
+    silentVideo: path.join(base, `slides.${cleanTag}.mp4`),
+    finalVideo: path.join(base, `video_${cleanTag}.mp4`),
+    qaReport: path.join(base, `qa-report.${cleanTag}.json`),
+    qaContactSheet: path.join(base, `qa-contact-sheet.${cleanTag}.jpg`),
+    coverFrame0: path.join(base, `cover-frame0.${cleanTag}.jpg`),
+  };
+}
+
 export function resolveVideoSpec(aspectRatio = "9:16") {
   const key = Object.prototype.hasOwnProperty.call(ASPECT_PRESETS, String(aspectRatio || ""))
     ? String(aspectRatio)
