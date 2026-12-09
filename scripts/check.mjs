@@ -93,6 +93,7 @@ const pyFiles = [
   "pipeline/asr_align.py",
   "pipeline/photo_text_score.py",
   "pipeline/digital_human/run.py",
+  "pipeline/digital_human/autodl_heygem_worker.py",
   "pipeline/tts/kaggle/run_kaggle_tts.py",
   "pipeline/tts/kaggle/bootstrap.py",
   "pipeline/tts/kaggle/worker.py",

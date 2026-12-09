@@ -215,7 +215,7 @@ export function buildPublishPack({
     subtitles.push(name);
   }
 
-  for (const name of entries.filter((n) => /^(?:qa-report(?:\.[^.]+)?\.json|qa-contact-sheet(?:\.[^.]+)?\.jpg)$/.test(n)).sort()) {
+  for (const name of entries.filter((n) => /^(?:qa-report(?:\.[^.]+)?\.json|qa-contact-sheet(?:\.[^.]+)?\.jpg|qa-scene-sheet(?:\.[^.]+)?\.jpg)$/.test(n)).sort()) {
     fs.copyFileSync(path.join(artDir, name), path.join(destDir, name));
   }
 

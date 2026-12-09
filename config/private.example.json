@@ -85,5 +85,9 @@
     "temperature": 0.4,
     "maxTokens": 2400,
     "extraPrompt": ""
+  },
+  "maintenance": {
+    "autoCleanup": true,
+    "retentionDays": 7
   }
 }

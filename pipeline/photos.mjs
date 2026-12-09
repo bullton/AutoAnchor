@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { paths } from "./config.mjs";
 import { loadCuratedPeople, resolveCuratedPeopleTitles, resolveCuratedQueryExpansions } from "./curated.mjs";
+import { filterBlacklistedCandidates, isCandidateBlacklisted, readPhotoBlacklist } from "./photo-blacklist.mjs";
 
 const API = "https://commons.wikimedia.org/w/api.php";
 const WIKI = "https://en.wikipedia.org/w/api.php";
@@ -200,7 +201,7 @@ function normalizeOrientationOpt(value) {
   return value === "portrait" || value === "landscape" || value === "any" ? value : "any";
 }
 
-function pick(pages, query, { chinese = false, strict = false, exclude = new Set(), orientation = "any" } = {}) {
+function pick(pages, query, { chinese = false, strict = false, exclude = new Set(), orientation = "any", blacklist = null } = {}) {
   const desired = normalizeOrientationOpt(orientation);
   const pool = [];
   for (const page of pages) {
@@ -241,8 +242,9 @@ function pick(pages, query, { chinese = false, strict = false, exclude = new Set
       score: hits.length,
     });
   }
-  const available = pool.filter((item) => !exclude.has(item.title));
-  const base = available.length ? available : pool;
+  const cleanPool = blacklist?.entries?.length ? filterBlacklistedCandidates(pool, blacklist) : pool;
+  const available = cleanPool.filter((item) => !exclude.has(item.title));
+  const base = available.length ? available : cleanPool;
   if (!chinese) {
     return (
       [...base].sort(
@@ -503,6 +505,9 @@ async function scoreTopCandidates(candidates, limit = 12) {
 export async function fetchMissingPhotos(root, requests, log = console.log, options = {}) {
   const desiredOrientation = normalizeOrientationOpt(options?.orientation);
   const avoidText = options?.avoidText !== false;
+  const blacklist = options?.blacklist && Array.isArray(options.blacklist.entries)
+    ? options.blacklist
+    : readPhotoBlacklist(options?.blacklistFile || "");
   const photoDir = path.join(root, "assets", "photos");
   const manifestFile = path.join(photoDir, "manifest.json");
   let manifest = {};
@@ -527,7 +532,8 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
     const chineseQuery = HAS_CJK.test(q);
     const wantsPeople = mentionsPeople(q) || mentionsPeople(wikiTitle || "");
     const wikiHit = wikiTitle ? await pageImage(wikiTitle) : null;
-    const namedPerson = Boolean(wikiHit?.person);
+    const usableWikiHit = wikiHit && !isCandidateBlacklisted(wikiHit, blacklist) ? wikiHit : null;
+    const namedPerson = Boolean(usableWikiHit?.person);
     const label = namedPerson
       ? `指名人物 ${wikiTitle}`
       : wantsPeople
@@ -552,8 +558,8 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
       };
 
       if (namedPerson) {
-        hit = wikiHit;
-        log(`[03] 指名人物采用本人照片：${wikiHit.title}`);
+        hit = usableWikiHit;
+        log(`[03] 指名人物采用本人照片：${usableWikiHit.title}`);
       } else if (chineseQuery) {
         // 优先使用百度中文搜图，按目标方向（横/竖）与文字占比排序挑出首个可用干净大图
         for (const lookup of searchVariants(q).slice(0, 3)) {
@@ -563,6 +569,7 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
           } catch {
             baiduHits = [];
           }
+          baiduHits = filterBlacklistedCandidates(baiduHits, blacklist);
           if (!baiduHits.length) continue;
           const preRanked = [...baiduHits]
             .filter((cand) => {
@@ -647,20 +654,20 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
         for (const fileTitle of curatedTitles(q, curatedConfig)) {
           if (usedTitles.has(fileTitle)) continue;
           const info = await commonsFile(fileTitle);
-          if (!info) continue;
+          if (!info || isCandidateBlacklisted(info, blacklist)) continue;
           hit = { ...info, china: true, people: true };
           log(`[03] 采用中国人物精选图：${info.title}`);
           break;
         }
       }
-      if (!hit && !namedPerson && wikiHit) {
-        if (!relevant(q, wikiHit.title, wikiHit.description || "")) {
-          log(`[03] 条目首图不相关（${wikiHit.title}），改用检索`);
-        } else if (wantsPeople && !wikiHit.china) {
-          log(`[03] 条目首图非中国人物（${wikiHit.title}），改用检索`);
+      if (!hit && !namedPerson && usableWikiHit) {
+        if (!relevant(q, usableWikiHit.title, usableWikiHit.description || "")) {
+          log(`[03] 条目首图不相关（${usableWikiHit.title}），改用检索`);
+        } else if (wantsPeople && !usableWikiHit.china) {
+          log(`[03] 条目首图非中国人物（${usableWikiHit.title}），改用检索`);
         } else {
-          hit = wikiHit;
-          log(`[03] 采用条目首图：${wikiHit.title}${wikiHit.china ? "（中国相关）" : ""}`);
+          hit = usableWikiHit;
+          log(`[03] 采用条目首图：${usableWikiHit.title}${usableWikiHit.china ? "（中国相关）" : ""}`);
         }
       }
       if (!hit) {
@@ -696,6 +703,7 @@ export async function fetchMissingPhotos(root, requests, log = console.log, opti
             strict: preferChinese,
             exclude: usedTitles,
             orientation: desiredOrientation,
+            blacklist,
           });
           if (candidate) {
             if (wantsPeople && !candidate.people) {
@@ -988,8 +996,11 @@ export async function searchPhotoCandidates(query, limit = 12, options = {}) {
 
   const collected = [];
   const seen = new Set();
+  const blacklist = options?.blacklist && Array.isArray(options.blacklist.entries)
+    ? options.blacklist
+    : readPhotoBlacklist(options?.blacklistFile || "");
   const add = (items) => {
-    for (const item of items) {
+    for (const item of filterBlacklistedCandidates(items, blacklist)) {
       const key = `${item.provider}:${String(item.fileTitle || item.title || "").toLowerCase()}`;
       const urlKey = String(item.downloadUrl || "");
       if (seen.has(key) || (urlKey && seen.has(urlKey))) continue;

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import {
   files,
   masterArtifactPaths,
+  normalizeLayout,
   paths,
   readLayout,
   readVideoSpec,
@@ -119,7 +120,7 @@ for (const scene of slidesPayload.scenes || []) {
   if (fetchRequests.some((item) => item.key === key)) continue;
   if (scene.photoQuery || scene.wikiTitle) fetchRequests.push({ key, query: scene.photoQuery, wikiTitle: scene.wikiTitle });
 }
-if (fetchRequests.length) {
+if (fetchRequests.length && process.env.OD_SKIP_PHOTO_FETCH !== "1") {
   console.log(`[03] 配图检查：${fetchRequests.length} 个主题 ${fetchRequests.map((i) => i.key).join(", ")}`);
   try {
     const result = await fetchMissingPhotos(paths.root, fetchRequests, (line) => console.log(line), {
@@ -334,8 +335,31 @@ function readDigitalHuman() {
   }
 }
 
+function readLayoutOverride() {
+  const file = path.join(paths.output, "layout-override.json");
+  if (!fs.existsSync(file)) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+const layoutOverride = readLayoutOverride();
+
 function prepareLayout() {
-  const layout = readLayout();
+  const base = readLayout();
+  const layout = layoutOverride
+    ? normalizeLayout({
+        ...base,
+        ...layoutOverride,
+        avatar: { ...(base.avatar || {}), ...(layoutOverride.avatar || {}) },
+        subtitle: { ...(base.subtitle || {}), ...(layoutOverride.subtitle || {}) },
+        masthead: { ...(base.masthead || {}), ...(layoutOverride.masthead || {}) },
+        titleBar: { ...(base.titleBar || {}), ...(layoutOverride.titleBar || {}) },
+      })
+    : base;
   const digital = readDigitalHuman();
   if (digital) layout.mode = "video";
   if (layout.mode === "none") {
@@ -385,7 +409,7 @@ function readChannelSafeZone() {
   }
 }
 
-const resolvedSafeZoneId = safeZoneArg || ui.safeZone || readChannelSafeZone() || "tri-platform";
+const resolvedSafeZoneId = safeZoneArg || layoutOverride?.safeZone || ui.safeZone || readChannelSafeZone() || "tri-platform";
 const safeZoneSpec = resolveSafeZone(resolvedSafeZoneId, spec.width, spec.height, spec.aspectRatio);
 
 function subtitlePlacement() {
@@ -521,6 +545,7 @@ const props = {
     photoOrientation: spec.photoOrientation,
     safeZone: safeZoneSpec.id,
     safeZoneRect: safeZoneSpec.safeRect,
+    subtitlePlacement: subtitle,
     subtitleFont,
     ...(tagArg ? { masterTag: tagArg } : {}),
     ...(asrEngine ? { asrEngine } : {}),

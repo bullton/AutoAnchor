@@ -14,6 +14,7 @@ import {
 } from "../../pipeline/episodes.mjs";
 import { normalizeMultilineTitle } from "../../pipeline/props-shared.mjs";
 import { scanBgmLibrary } from "../../pipeline/bgm.mjs";
+import { cleanupOldEpisodes } from "../../pipeline/maintenance.mjs";
 import { listSafeZonePresets } from "../../pipeline/safe-zones.mjs";
 import { getStylePack, listStylePacks } from "../../pipeline/style-packs.mjs";
 import {
@@ -731,6 +732,14 @@ export function finishJob(job, status, error = "") {
         { channelId: job.channelId || "" },
       );
       broadcast("episode", updatedEp);
+      if (status === "done" && job.stopAt !== "preview") {
+        try {
+          const maint = readPrivate().maintenance || {};
+          if (maint.autoCleanup !== false) {
+            cleanupOldEpisodes({ retentionDays: Number(maint.retentionDays ?? 7) });
+          }
+        } catch {}
+      }
     } catch {}
   }
   persist(job);

@@ -108,9 +108,16 @@ print(json.dumps({
 });
 
 test("app.js and default tts config clamp chunkChars within safe range", () => {
-  const appCode = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const parts = [fs.readFileSync(path.join(ROOT, "app.js"), "utf8")];
+  const uiDir = path.join(ROOT, "ui");
+  if (fs.existsSync(uiDir)) {
+    for (const name of fs.readdirSync(uiDir).filter((n) => n.endsWith(".js")).sort()) {
+      parts.push(fs.readFileSync(path.join(uiDir, name), "utf8"));
+    }
+  }
+  const appCode = parts.join("\n");
   const match = appCode.match(/k:\s*"chunkChars"[^\n]*min:\s*(\d+)[^\n]*max:\s*(\d+)/);
-  assert.ok(match, "chunkChars range slider should exist in app.js");
+  assert.ok(match, "chunkChars range slider should exist in frontend sources");
   assert.ok(Number(match[2]) <= 130, `chunkChars slider max (${match[2]}) should be <= 130`);
 
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "pipeline", "tts", "config.json"), "utf8"));

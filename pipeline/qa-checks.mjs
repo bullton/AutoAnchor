@@ -3,6 +3,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { measureLoudnorm } from "./audio-post.mjs";
 import { isSuspiciousPhotoQuery } from "./photo-query.mjs";
+import { resolveSafeZone } from "./safe-zones.mjs";
+import { resolveSceneAvatarLayout } from "./avatar-staging.mjs";
 
 const PHOTO_LAYOUTS = new Set(["hero", "band", "number", "closing"]);
 
@@ -10,6 +12,9 @@ export function auditStoryboardPhotos(props) {
   const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
   const photoScenes = [];
   const warnings = [];
+  const missingPhotoScenes = [];
+  const suspiciousScenes = [];
+  const duplicateScenes = [];
   const photoCounts = new Map();
 
   for (const scene of scenes) {
@@ -21,21 +26,25 @@ export function auditStoryboardPhotos(props) {
     const photo = String(scene.photo || "").trim();
     const photoQuery = String(scene.photoQuery || "").trim();
     const photoSource = String(scene.photoSource || (scene.materialName ? "material" : "network"));
-    photoScenes.push({
+    const item = {
       sceneId: scene.id || "",
       role: scene.role || "",
       variant: scene.variant || "",
+      title: String(scene.title || "").trim(),
       photo,
       photoKey: scene.photoKey || "",
       photoQuery,
       photoSource,
-    });
+    };
+    photoScenes.push(item);
 
     if (needsPhoto && !photo) {
       warnings.push(`${scene.id || "未知幕"} 缺少配图`);
+      missingPhotoScenes.push(item);
     }
     if (photoSource !== "material" && isSuspiciousPhotoQuery(photoQuery)) {
       warnings.push(`${scene.id || "未知幕"} 检索词「${photoQuery || "空"}」疑似跑偏或残缺`);
+      suspiciousScenes.push(item);
     }
     if (photo) {
       photoCounts.set(photo, (photoCounts.get(photo) || 0) + 1);
@@ -53,6 +62,10 @@ export function auditStoryboardPhotos(props) {
     }
     if (topCount >= 2 && topCount / photoScenes.length >= 0.5) {
       warnings.push(`同张配图（${path.basename(topPhoto)}）在 ${topCount}/${photoScenes.length} 幕重复使用`);
+      const shared = photoScenes.filter((s) => s.photo === topPhoto);
+      for (const s of shared.slice(1)) {
+        duplicateScenes.push(s);
+      }
     }
   }
 
@@ -66,10 +79,278 @@ export function auditStoryboardPhotos(props) {
     visualReview: {
       photoScenes,
       warnings,
+      missingPhotoScenes,
+      suspiciousScenes,
+      duplicateScenes,
       needsVisualReview: true,
       hint: "自动化 QA 仅校验技术指标与检索词，交付前请目视核验 qa-contact-sheet.jpg 确认配图与主题一致",
     },
   };
+}
+
+export function auditScenePacing(props, { warnSeconds = 10, failSeconds = 18 } = {}) {
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  const timedScenes = scenes.filter((sc) => sc && Number(sc.durationInFrames) > 0);
+  if (!timedScenes.length) return null;
+
+  const fps = Number(props?.meta?.fps) > 0 ? Number(props.meta.fps) : 30;
+  const longScenes = [];
+  let maxDurationSec = 0;
+  let hasFail = false;
+
+  for (const sc of timedScenes) {
+    const durationSec = Math.round((Number(sc.durationInFrames) / fps) * 100) / 100;
+    if (durationSec > maxDurationSec) maxDurationSec = durationSec;
+    if (durationSec > warnSeconds) {
+      if (durationSec > failSeconds) hasFail = true;
+      longScenes.push({
+        sceneId: String(sc.id || ""),
+        durationSec,
+        title: String(sc.title || "").trim(),
+      });
+    }
+  }
+
+  const status = hasFail ? "fail" : longScenes.length ? "warn" : "pass";
+  const detail = longScenes.length
+    ? `${longScenes.slice(0, 2).map((s) => `${s.sceneId || "某幕"} ${s.durationSec}s`).join("、")} 静止超过 ${warnSeconds}s`
+    : `全部 ${timedScenes.length} 幕节奏正常（最长 ${maxDurationSec.toFixed(1)}s）`;
+
+  return {
+    check: { id: "scene-pacing", name: "单幕静止时长", status, detail },
+    longScenes,
+    maxDurationSec,
+  };
+}
+
+function rectIntersectionArea(a, b) {
+  if (!a || !b) return 0;
+  const xOverlap = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+  const yOverlap = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+  return xOverlap * yOverlap;
+}
+
+export function auditSafeZoneCollisions(props) {
+  const width = Number(props?.meta?.width) || 0;
+  const height = Number(props?.meta?.height) || 0;
+  const safeZoneId = String(props?.meta?.safeZone || "").trim();
+  if (!width || !height || !safeZoneId || safeZoneId === "none") return null;
+
+  const safeZone = resolveSafeZone(safeZoneId, width, height, props?.meta?.aspectRatio || "");
+  if (safeZone.id === "none") return null;
+
+  const collisions = [];
+  const sub = props?.meta?.subtitlePlacement;
+  const bottomOcc = safeZone.occlusions.find((o) => o.id === "bottom-caption");
+  const topOcc = safeZone.occlusions.find((o) => o.id === "top-bar");
+  const rightOcc = safeZone.occlusions.find((o) => o.id === "right-actions");
+
+  if (sub && typeof sub === "object") {
+    const alignment = Number(sub.alignment) || 2;
+    if (sub.pos && Number.isFinite(Number(sub.pos.x)) && Number.isFinite(Number(sub.pos.y))) {
+      const sx = Number(sub.pos.x);
+      const sy = Number(sub.pos.y);
+      if (topOcc && sy < safeZone.insets.top) {
+        collisions.push({
+          kind: "subtitle",
+          occlusionId: topOcc.id,
+          label: topOcc.label,
+          detail: `字幕 Y=${Math.round(sy)}px 落入顶部遮挡区 (<${safeZone.insets.top}px)`,
+        });
+      }
+      if (bottomOcc && sy > height - safeZone.insets.bottom) {
+        collisions.push({
+          kind: "subtitle",
+          occlusionId: bottomOcc.id,
+          label: bottomOcc.label,
+          detail: `字幕 Y=${Math.round(sy)}px 落入底部文案遮挡区 (>${height - safeZone.insets.bottom}px)`,
+        });
+      }
+      if (
+        rightOcc &&
+        sx >= rightOcc.x &&
+        sx <= rightOcc.x + rightOcc.width &&
+        sy >= rightOcc.y &&
+        sy <= rightOcc.y + rightOcc.height
+      ) {
+        collisions.push({
+          kind: "subtitle",
+          occlusionId: rightOcc.id,
+          label: rightOcc.label,
+          detail: `字幕坐标 (${Math.round(sx)}, ${Math.round(sy)}) 落入右侧互动按钮区`,
+        });
+      }
+    } else if ([1, 2, 3].includes(alignment) && Number.isFinite(Number(sub.marginV))) {
+      if (Number(sub.marginV) < safeZone.insets.bottom) {
+        collisions.push({
+          kind: "subtitle",
+          occlusionId: "bottom-caption",
+          label: "底部昵称与文案区",
+          detail: `字幕底距 ${sub.marginV}px 小于安全区底距 ${safeZone.insets.bottom}px`,
+        });
+      }
+    }
+  }
+
+  const layout = props?.layout;
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  if (layout && layout.mode !== "none" && layout.avatar?.src && scenes.length) {
+    const seenPresets = new Set();
+    for (const sc of scenes) {
+      const preset = String(sc?.avatar?.preset || "default");
+      if (preset === "hidden" || preset === "hero-full") continue;
+      const key = sc?.avatar ? `${sc.id}:${preset}` : "__default__";
+      if (seenPresets.has(key)) continue;
+      seenPresets.add(key);
+
+      const { stage } = resolveSceneAvatarLayout(layout, sc?.avatar || null, width, height);
+      if (!stage || stage.opacity <= 0.01) continue;
+      const box = { x: stage.left, y: stage.top, width: stage.width, height: stage.height };
+      const area = Math.max(1, box.width * box.height);
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+
+      for (const occ of [rightOcc, bottomOcc].filter(Boolean)) {
+        const overlap = rectIntersectionArea(box, occ);
+        const ratio = overlap / area;
+        const centerInside =
+          cx >= occ.x && cx <= occ.x + occ.width && cy >= occ.y && cy <= occ.y + occ.height;
+        if (ratio >= 0.35 || centerInside) {
+          collisions.push({
+            kind: "avatar",
+            sceneId: sc.id || "",
+            occlusionId: occ.id,
+            label: occ.label,
+            overlapRatio: Math.round(ratio * 100) / 100,
+            detail: `${sc.id || "当前"} 数字人/头像与${occ.label}重叠 ${Math.round(ratio * 100)}%`,
+          });
+        }
+      }
+    }
+  }
+
+  const hasSubtitleHit = collisions.some((c) => c.kind === "subtitle");
+  const status = hasSubtitleHit ? "fail" : collisions.length ? "warn" : "pass";
+  const detail = collisions.length
+    ? `${collisions.slice(0, 2).map((c) => c.detail).join("；")}${collisions.length > 2 ? ` 等 ${collisions.length} 处` : ""}`
+    : `${safeZone.label}安全区无明显遮挡冲突`;
+
+  return {
+    check: { id: "safe-zone", name: "三平台安全区碰撞", status, detail },
+    safeZoneId: safeZone.id,
+    collisions,
+  };
+}
+
+export function buildRepairHints({
+  checks = [],
+  visualReview = null,
+  pacing = null,
+  safeZoneAudit = null,
+  firstFrame = null,
+  props = null,
+} = {}) {
+  const hints = [];
+  const seen = new Set();
+  const pushHint = (hint) => {
+    const key = `${hint.stage}|${hint.checkId}|${hint.sceneId || ""}|${hint.reason}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hints.push({
+      id: `hint-${hints.length + 1}`,
+      ...hint,
+    });
+  };
+
+  for (const item of visualReview?.missingPhotoScenes || []) {
+    pushHint({
+      checkId: "photo-audit",
+      sceneId: item.sceneId || "",
+      stage: "media",
+      severity: "blocker",
+      reason: `${item.sceneId || "某幕"} 缺少配图`,
+      suggestedPatch: {
+        action: "replace",
+        newQuery: item.photoQuery || item.title || item.sceneId || "新闻现场",
+        reason: "QA 检测到缺图，需补图",
+      },
+    });
+  }
+  for (const item of visualReview?.suspiciousScenes || []) {
+    pushHint({
+      checkId: "photo-audit",
+      sceneId: item.sceneId || "",
+      stage: "media",
+      severity: "warn",
+      reason: `${item.sceneId || "某幕"} 检索词「${item.photoQuery || "空"}」疑似跑偏`,
+      suggestedPatch: {
+        action: "replace",
+        newQuery: item.title || item.photoKey || "主题实拍图",
+        reason: "检索词跑偏，建议替换为具体主题词",
+      },
+    });
+  }
+  for (const item of visualReview?.duplicateScenes || []) {
+    pushHint({
+      checkId: "photo-audit",
+      sceneId: item.sceneId || "",
+      stage: "media",
+      severity: "warn",
+      reason: `${item.sceneId || "某幕"} 与其他幕重复使用同一张配图`,
+      suggestedPatch: {
+        action: "replace",
+        newQuery: item.photoQuery || item.title || `${item.sceneId || "scene"} 换图`,
+        reason: "避免多幕配图重复",
+      },
+    });
+  }
+
+  for (const item of pacing?.longScenes || []) {
+    pushHint({
+      checkId: "scene-pacing",
+      sceneId: item.sceneId || "",
+      stage: "storyboard",
+      severity: item.durationSec > 18 ? "blocker" : "warn",
+      reason: `${item.sceneId || "某幕"} 单幕持续 ${item.durationSec}s，建议拆幕或加快节奏`,
+      suggestedPatch: {
+        pace: "fast",
+        splitLongScene: true,
+        maxDurationSec: 10,
+      },
+    });
+  }
+
+  for (const item of safeZoneAudit?.collisions || []) {
+    pushHint({
+      checkId: "safe-zone",
+      ...(item.sceneId ? { sceneId: item.sceneId } : {}),
+      stage: "layout",
+      severity: item.kind === "subtitle" ? "blocker" : "warn",
+      reason: item.detail,
+      suggestedPatch:
+        item.kind === "subtitle"
+          ? { avoid: true, safeZone: safeZoneAudit.safeZoneId, subtitle: { placement: "auto", offsetX: 0, offsetY: 0 } }
+          : { avoid: true, safeZone: safeZoneAudit.safeZoneId, avatar: { x: 0.72, y: 0.68, width: 0.28 } },
+    });
+  }
+
+  const firstFrameCheck = checks.find((c) => c.id === "first-frame");
+  if (firstFrame && firstFrameCheck && (firstFrameCheck.status === "fail" || firstFrameCheck.status === "warn")) {
+    const firstSceneId = props?.scenes?.[0]?.id || "sc01";
+    pushHint({
+      checkId: "first-frame",
+      sceneId: firstSceneId,
+      stage: "motion",
+      severity: firstFrameCheck.status === "fail" ? "blocker" : "warn",
+      reason: firstFrameCheck.detail || "第 0 帧偏暗或全黑",
+      suggestedPatch: {
+        enter: "none",
+        intensity: 1,
+      },
+    });
+  }
+
+  return hints;
 }
 
 function parseFps(rateText) {
@@ -214,6 +495,78 @@ export function generateContactSheet(
 }
 
 /**
+ * Generate a per-scene first-frame contact sheet (`qa-scene-sheet.jpg`) using scene frame durations in `props.scenes`.
+ */
+export function generateSceneContactSheet(
+  ffmpegBin,
+  videoPath,
+  outPath,
+  { props = null, duration = 0, maxScenes = 16, tileWidth = 360 } = {},
+) {
+  const scenes = Array.isArray(props?.scenes) ? props.scenes : [];
+  const fps = Number(props?.meta?.fps) > 0 ? Number(props.meta.fps) : 30;
+  const maxDur = Math.max(0.2, Number(duration) || 0);
+  const points = [];
+  let cursorFrames = 0;
+
+  for (const sc of scenes) {
+    const frames = Number(sc?.durationInFrames) || 0;
+    if (frames <= 0) continue;
+    const rawStart = cursorFrames / fps;
+    const sampleSec = cursorFrames === 0
+      ? 0
+      : maxDur > 0.2
+        ? Math.min(Math.max(0, maxDur - 0.08), rawStart + 0.06)
+        : rawStart + 0.06;
+    points.push({ sceneId: String(sc.id || ""), timeSec: Math.max(0, sampleSec) });
+    cursorFrames += frames;
+  }
+
+  if (!points.length || !outPath) {
+    return { ok: false, skipped: true, path: "", size: 0, count: 0, error: "" };
+  }
+
+  let sampled = points;
+  if (points.length > maxScenes) {
+    sampled = [];
+    for (let i = 0; i < maxScenes; i += 1) {
+      const idx = Math.min(points.length - 1, Math.round((i * (points.length - 1)) / Math.max(1, maxScenes - 1)));
+      sampled.push(points[idx]);
+    }
+  }
+
+  const count = sampled.length;
+  const cols = count === 1 ? 1 : Math.min(4, Math.ceil(Math.sqrt(count)));
+  const rows = Math.ceil(count / cols);
+  const bin = ffmpegBin || "ffmpeg";
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+  const args = ["-y", "-hide_banner", "-loglevel", "error"];
+  for (const pt of sampled) {
+    args.push("-ss", pt.timeSec.toFixed(3), "-i", videoPath);
+  }
+  const perInputFilters = sampled.map(
+    (_pt, idx) => `[${idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${tileWidth}:-1[v${idx}]`,
+  );
+  const filterComplex =
+    count === 1
+      ? `${perInputFilters[0].replace("[v0]", "[out]")}`
+      : `${perInputFilters.join(";")};${sampled.map((_pt, idx) => `[v${idx}]`).join("")}concat=n=${count}:v=1:a=0,tile=${cols}x${rows}:padding=8:margin=8:color=0x10151C[out]`;
+
+  args.push("-filter_complex", filterComplex, "-map", "[out]", "-frames:v", "1", "-q:v", "4", outPath);
+  const res = spawnSync(bin, args, { encoding: "utf8", windowsHide: true, timeout: 120000 });
+  const ok = !res.error && res.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0;
+  return {
+    ok,
+    skipped: false,
+    path: ok ? outPath : "",
+    size: ok ? fs.statSync(outPath).size : 0,
+    count,
+    error: ok ? "" : (res.stderr?.trim() || res.error?.message || `每幕首帧拼图失败 (${res.status})`),
+  };
+}
+
+/**
  * Evaluate probed metrics into structured QA checks and overall status (`pass` | `warn` | `fail`).
  */
 export function parseFrameLumaStats(text) {
@@ -281,6 +634,7 @@ export function evaluateQaReport({
   blackIntervals = [],
   loudness = null,
   contactSheet = null,
+  sceneContactSheet = null,
   firstFrame = null,
   expectedSpec = null,
   props = null,
@@ -358,10 +712,31 @@ export function evaluateQaReport({
 
   // 6. Storyboard photo coverage & query check (non-blocking warn + visual review hint)
   let visualReview = null;
+  let pacing = null;
+  let safeZoneAudit = null;
   if (props && Array.isArray(props.scenes)) {
     const audit = auditStoryboardPhotos(props);
     checks.push(audit.check);
     visualReview = audit.visualReview;
+
+    pacing = auditScenePacing(props);
+    if (pacing) checks.push(pacing.check);
+
+    safeZoneAudit = auditSafeZoneCollisions(props);
+    if (safeZoneAudit) checks.push(safeZoneAudit.check);
+  }
+
+  // 6b. Scene first-frame sheet check (only when generated or errored cleanly)
+  const sceneSheetOk = Boolean(sceneContactSheet?.ok);
+  if (sceneContactSheet && !sceneContactSheet.skipped) {
+    checks.push({
+      id: "scene-contact-sheet",
+      name: "每幕首帧拼图",
+      status: sceneSheetOk ? "pass" : "warn",
+      detail: sceneSheetOk
+        ? `${path.basename(sceneContactSheet.path)} (${sceneContactSheet.count || 0} 幕)`
+        : (sceneContactSheet.error || "未生成每幕首帧拼图"),
+    });
   }
 
   // 7. First-frame usability check (cover-frame0.jpg)
@@ -387,6 +762,15 @@ export function evaluateQaReport({
     }
     checks.push({ id: "first-frame", name: "首帧封面可用性", status: firstStatus, detail: firstDetail });
   }
+
+  const repairHints = buildRepairHints({
+    checks,
+    visualReview,
+    pacing,
+    safeZoneAudit,
+    firstFrame,
+    props,
+  });
 
   const hasFail = checks.some((c) => c.status === "fail");
   const hasWarn = checks.some((c) => c.status === "warn");
@@ -419,8 +803,10 @@ export function evaluateQaReport({
     },
     blackIntervals,
     contactSheet: sheetOk ? path.basename(contactSheet.path) : null,
+    ...(sceneSheetOk ? { sceneContactSheet: path.basename(sceneContactSheet.path) } : {}),
     ...(firstFrame?.ok && firstFrame.path ? { coverFrame: path.basename(firstFrame.path) } : {}),
     ...(visualReview ? { visualReview } : {}),
+    repairHints,
     checks,
   };
 }
@@ -432,6 +818,7 @@ export function runVideoQa({
   videoPath,
   reportPath,
   contactSheetPath,
+  sceneSheetPath = "",
   coverFramePath = "",
   ffmpegBin = "ffmpeg",
   ffprobeBin = "ffprobe",
@@ -445,6 +832,13 @@ export function runVideoQa({
   const contactSheet = contactSheetPath
     ? generateContactSheet(ffmpegBin, videoPath, contactSheetPath, { duration: probe.duration })
     : { ok: false, error: "未指定拼图路径" };
+  const sceneContactSheet =
+    sceneSheetPath && props?.scenes?.length
+      ? generateSceneContactSheet(ffmpegBin, videoPath, sceneSheetPath, {
+          props,
+          duration: probe.duration,
+        })
+      : null;
   const firstFrame = coverFramePath ? inspectFirstFrame(ffmpegBin, videoPath, coverFramePath) : null;
 
   const report = evaluateQaReport({
@@ -453,6 +847,7 @@ export function runVideoQa({
     blackIntervals,
     loudness,
     contactSheet,
+    sceneContactSheet,
     firstFrame,
     expectedSpec,
     props,

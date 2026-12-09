@@ -14,6 +14,9 @@ const taggedPaths = masterArtifactPaths(paths.output, tag);
 const videoPath = path.resolve(arg("video", taggedPaths.finalVideo));
 const reportPath = path.resolve(arg("out", taggedPaths.qaReport));
 const contactSheetPath = path.resolve(arg("sheet", taggedPaths.qaContactSheet));
+const sceneSheetPath = path.resolve(
+  arg("scene-sheet", path.join(path.dirname(reportPath), path.basename(taggedPaths.qaSceneSheet))),
+);
 const coverFramePath = path.resolve(
   arg("cover", path.join(path.dirname(reportPath), path.basename(taggedPaths.coverFrame0))),
 );
@@ -51,6 +54,7 @@ const report = runVideoQa({
   videoPath,
   reportPath,
   contactSheetPath,
+  sceneSheetPath,
   coverFramePath,
   ffmpegBin: paths.ffmpeg || "ffmpeg",
   ffprobeBin: paths.ffprobe || "ffprobe",

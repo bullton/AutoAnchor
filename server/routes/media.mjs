@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { privatePaths } from "../../pipeline/private.mjs";
+import { addBlacklistEntry, readPhotoBlacklist, removeBlacklistEntry } from "../../pipeline/photo-blacklist.mjs";
 import {
   AVATAR_DIR,
   AVATAR_EXTS,
@@ -338,6 +339,37 @@ export async function handleMediaRoutes(req, res, { pathname, url }) {
 
   if (pathname === "/api/scene/network/thumb" && (req.method === "GET" || req.method === "HEAD")) {
     await proxyImage(req, res, url.searchParams.get("u"));
+    return true;
+  }
+
+  if (pathname === "/api/photos/blacklist" && req.method === "GET") {
+    sendJson(res, 200, { ok: true, ...readPhotoBlacklist() });
+    return true;
+  }
+
+  if (pathname === "/api/photos/blacklist" && req.method === "POST") {
+    const body = await readBody(req);
+    try {
+      const result = addBlacklistEntry(body || {});
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (
+    (pathname === "/api/photos/blacklist" && req.method === "DELETE") ||
+    (pathname === "/api/photos/blacklist/remove" && req.method === "POST")
+  ) {
+    const body = await readBody(req).catch(() => ({}));
+    const target = String(url.searchParams.get("id") || url.searchParams.get("value") || body?.id || body?.value || "").trim();
+    try {
+      const result = removeBlacklistEntry(target);
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
     return true;
   }
 

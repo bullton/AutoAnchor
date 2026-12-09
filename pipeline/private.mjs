@@ -94,6 +94,10 @@ const EMPTY = {
     maxTokens: 2400,
     extraPrompt: "",
   },
+  maintenance: {
+    autoCleanup: true,
+    retentionDays: 7,
+  },
 };
 
 export function readPrivate() {

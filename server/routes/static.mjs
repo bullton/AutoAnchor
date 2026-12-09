@@ -29,6 +29,7 @@ const RUN_MEDIA_FILES = new Set([
   "qa-report.json",
   "qa-summary.json",
   "qa-contact-sheet.jpg",
+  "qa-scene-sheet.jpg",
   "cover-frame0.jpg",
   "covers.json",
   "credits.json",
@@ -42,7 +43,7 @@ const RUN_MEDIA_FILES = new Set([
 ]);
 
 const RUN_MEDIA_RE =
-  /^(?:video_[A-Za-z0-9_-]+\.mp4|slides\.[A-Za-z0-9_-]+\.mp4|props\.[A-Za-z0-9_-]+\.json|subtitles\.[A-Za-z0-9_-]+\.(?:srt|ass)|qa-report\.[A-Za-z0-9_-]+\.json|qa-contact-sheet\.[A-Za-z0-9_-]+\.jpg|cover-frame0\.[A-Za-z0-9_-]+\.jpg|cover_[A-Za-z0-9_-]+\.png)$/;
+  /^(?:video_[A-Za-z0-9_-]+\.mp4|slides\.[A-Za-z0-9_-]+\.mp4|props\.[A-Za-z0-9_-]+\.json|subtitles\.[A-Za-z0-9_-]+\.(?:srt|ass)|qa-report\.[A-Za-z0-9_-]+\.json|qa-contact-sheet\.[A-Za-z0-9_-]+\.jpg|qa-scene-sheet\.[A-Za-z0-9_-]+\.jpg|cover-frame0\.[A-Za-z0-9_-]+\.jpg|cover_[A-Za-z0-9_-]+\.png)$/;
 
 export function isAllowedRunMediaFile(name) {
   const clean = path.basename(String(name || ""));
@@ -205,6 +206,18 @@ export async function handleStaticRoutes(req, res, { pathname, url }) {
   if (STATIC_MAP[pathname]) {
     const file = path.join(HERE, STATIC_MAP[pathname]);
     if (!fileOk(file)) {
+      res.writeHead(404);
+      res.end("Not found");
+      return true;
+    }
+    serveFile(req, res, file);
+    return true;
+  }
+
+  const uiModuleMatch = pathname.match(/^\/ui\/([A-Za-z0-9_-]+\.js)$/);
+  if (uiModuleMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const file = safeFile(path.join(HERE, "ui"), uiModuleMatch[1]);
+    if (!file) {
       res.writeHead(404);
       res.end("Not found");
       return true;

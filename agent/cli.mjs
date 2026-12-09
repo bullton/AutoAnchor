@@ -16,7 +16,9 @@ export function printUsage(stdout = process.stdout) {
   enqueue           --episode <id> [--wait] [--stop-at preview] [--targets <9:16,3:4>] [--safe-zone <id>] [--no-covers] [--no-bgm] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]
   queue-status      [--episode <id>]
   inspect-qa        --episode <id>
+  apply-qa-action   --episode <id> (--file <qa.action.json> | --from-report) [--enqueue] [--wait]
   resolve-review    --episode <id> [--note <str>]
+  maintenance-cleanup [--retention-days <n>] [--episode <id>] [--dry-run] [--include-tts-cache]
 
 通用参数:
   --server <url>             指定服务地址（默认 OD_UI_URL 或 http://127.0.0.1:4310）
@@ -307,45 +309,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       return 0;
     }
 
-    if (command === "resolve-review") {
-      const episodeId = arg("episode");
-      if (!episodeId) throw new Error("请提供 --episode <id>");
-      const res = await request(`/api/episodes/${encodeURIComponent(episodeId)}/review/resolve`, {
-        method: "POST",
-        body: JSON.stringify({ note: arg("note") }),
-      });
-      emit(res);
-      return 0;
-    }
-
-    if (command === "enqueue") {
-      const episodeId = arg("episode");
-      if (!episodeId) throw new Error("请提供 --episode <id>");
-      const stopAt = arg("stop-at");
-      const targetsRaw = arg("targets");
-      const targets = targetsRaw ? targetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
-      const safeZone = arg("safe-zone");
-      const enq = await request("/api/queue/enqueue", {
-        method: "POST",
-        body: JSON.stringify({
-          episodeId,
-          stopAt: stopAt === "preview" ? "preview" : "",
-          ...(targets?.length ? { targets } : {}),
-          ...(safeZone ? { safeZone } : {}),
-          ...(hasFlag("no-covers") ? { renderCovers: false } : {}),
-          ...(hasFlag("no-bgm") ? { bgm: { enabled: false } } : {}),
-          forceAll: hasFlag("force-all"),
-          forceStoryboard: hasFlag("force-storyboard"),
-          reuseVoice: !hasFlag("no-reuse-voice"),
-          reuseDigitalHuman: !hasFlag("no-reuse-dh"),
-          source: "agent",
-        }),
-      });
-      const itemId = enq.queueItemId;
-      emit({ event: "queued", queueItemId: itemId, episodeId, position: enq.position, stopAt: stopAt || "" });
-
-      if (!hasFlag("wait")) return 0;
-
+    async function waitForQueueItem(itemId, episodeId) {
       const startedAt = Date.now();
       let lastFp = "";
       let item = null;
@@ -390,6 +354,8 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
               status: qa.status,
               finalVideoPath: qa.finalVideoPath || "",
               contactSheetPath: qa.contactSheetPath || "",
+              sceneContactSheetPath: qa.sceneContactSheetPath || "",
+              repairHints: qa.repairHints || [],
               masters: qa.masters || [],
               covers: qa.covers || [],
               deliverables: qa.deliverables || [],
@@ -412,6 +378,85 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       }
       emit({ event: "timeout", queueItemId: itemId, episodeId, timeoutMin: timeoutMs / 60000 });
       return 3;
+    }
+
+    if (command === "apply-qa-action") {
+      const episodeId = arg("episode");
+      if (!episodeId) throw new Error("请提供 --episode <id>");
+      const file = arg("file");
+      const fromReport = hasFlag("from-report") || !file;
+      const shouldEnqueue = hasFlag("enqueue") || hasFlag("wait");
+      const body = {
+        ...(file ? { qaAction: readJsonFile(file, "qa.action.v1") } : { fromReport }),
+        enqueue: shouldEnqueue,
+        source: "agent",
+      };
+      const res = await request(`/api/episodes/${encodeURIComponent(episodeId)}/qa/apply-action`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      emit(res);
+      if (hasFlag("wait") && res.queued?.queueItemId) {
+        return await waitForQueueItem(res.queued.queueItemId, episodeId);
+      }
+      return 0;
+    }
+
+    if (command === "maintenance-cleanup") {
+      const retRaw = arg("retention-days");
+      const episodeId = arg("episode");
+      const res = await request("/api/maintenance/cleanup", {
+        method: "POST",
+        body: JSON.stringify({
+          ...(retRaw !== "" ? { retentionDays: Number(retRaw) } : {}),
+          ...(episodeId ? { episodeId } : {}),
+          dryRun: hasFlag("dry-run"),
+          includeTtsCache: hasFlag("include-tts-cache"),
+        }),
+      });
+      emit(res);
+      return 0;
+    }
+
+    if (command === "resolve-review") {
+      const episodeId = arg("episode");
+      if (!episodeId) throw new Error("请提供 --episode <id>");
+      const res = await request(`/api/episodes/${encodeURIComponent(episodeId)}/review/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ note: arg("note") }),
+      });
+      emit(res);
+      return 0;
+    }
+
+    if (command === "enqueue") {
+      const episodeId = arg("episode");
+      if (!episodeId) throw new Error("请提供 --episode <id>");
+      const stopAt = arg("stop-at");
+      const targetsRaw = arg("targets");
+      const targets = targetsRaw ? targetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const safeZone = arg("safe-zone");
+      const enq = await request("/api/queue/enqueue", {
+        method: "POST",
+        body: JSON.stringify({
+          episodeId,
+          stopAt: stopAt === "preview" ? "preview" : "",
+          ...(targets?.length ? { targets } : {}),
+          ...(safeZone ? { safeZone } : {}),
+          ...(hasFlag("no-covers") ? { renderCovers: false } : {}),
+          ...(hasFlag("no-bgm") ? { bgm: { enabled: false } } : {}),
+          forceAll: hasFlag("force-all"),
+          forceStoryboard: hasFlag("force-storyboard"),
+          reuseVoice: !hasFlag("no-reuse-voice"),
+          reuseDigitalHuman: !hasFlag("no-reuse-dh"),
+          source: "agent",
+        }),
+      });
+      const itemId = enq.queueItemId;
+      emit({ event: "queued", queueItemId: itemId, episodeId, position: enq.position, stopAt: stopAt || "" });
+
+      if (!hasFlag("wait")) return 0;
+      return await waitForQueueItem(itemId, episodeId);
     }
 
     printUsage(stdout);

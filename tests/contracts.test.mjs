@@ -18,6 +18,16 @@ import { planScenes } from "../pipeline/ai.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+function readFrontendSources() {
+  const parts = [read("app.js")];
+  const uiDir = path.join(ROOT, "ui");
+  if (fs.existsSync(uiDir)) {
+    for (const name of fs.readdirSync(uiDir).filter((n) => n.endsWith(".js")).sort()) {
+      parts.push(fs.readFileSync(path.join(uiDir, name), "utf8"));
+    }
+  }
+  return parts.join("\n");
+}
 
 function extractUnionLiterals(tsSource, typeName) {
   const m = tsSource.match(new RegExp(`export\\s+type\\s+${typeName}\\s*=([\\s\\S]*?);`));
@@ -169,9 +179,9 @@ test("ASPECT_RATIOS and PHOTO_ORIENTATIONS stay synchronized across config.mjs, 
   assert.match(serverSrc, /ASPECT_RATIOS/);
   assert.match(serverSrc, /PHOTO_ORIENTATIONS/);
 
-  const appSrc = read("app.js");
+  const appSrc = readFrontendSources();
   for (const ratio of ASPECT_RATIOS) {
-    assert.match(appSrc, new RegExp(`"${ratio}":\\s*\\{`), `app.js ASPECT_PRESETS missing ${ratio}`);
+    assert.match(appSrc, new RegExp(`"${ratio}":\\s*\\{`), `frontend ASPECT_PRESETS missing ${ratio}`);
   }
 });
 
@@ -367,7 +377,7 @@ test("frame-0 cover rendering invariants and Masthead corner bracket alignment s
   const variants = read("remotion/src/narrated/variants.tsx");
   const masthead = read("remotion/src/narrated/Masthead.tsx");
   const tokens = read("remotion/src/narrated/tokens.ts");
-  const appJs = read("app.js");
+  const appJs = readFrontendSources();
 
   assert.match(sceneMotion, /useIsFirstScene/);
   assert.match(sceneMotion, /useMastheadInfo/);

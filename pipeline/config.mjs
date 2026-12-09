@@ -67,6 +67,7 @@ export function masterArtifactPaths(outDir = paths.output, tag = "") {
       finalVideo: path.join(base, "final.mp4"),
       qaReport: path.join(base, "qa-report.json"),
       qaContactSheet: path.join(base, "qa-contact-sheet.jpg"),
+      qaSceneSheet: path.join(base, "qa-scene-sheet.jpg"),
       coverFrame0: path.join(base, "cover-frame0.jpg"),
     };
   }
@@ -78,6 +79,7 @@ export function masterArtifactPaths(outDir = paths.output, tag = "") {
     finalVideo: path.join(base, `video_${cleanTag}.mp4`),
     qaReport: path.join(base, `qa-report.${cleanTag}.json`),
     qaContactSheet: path.join(base, `qa-contact-sheet.${cleanTag}.jpg`),
+    qaSceneSheet: path.join(base, `qa-scene-sheet.${cleanTag}.jpg`),
     coverFrame0: path.join(base, `cover-frame0.${cleanTag}.jpg`),
   };
 }

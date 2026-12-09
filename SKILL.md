@@ -94,8 +94,10 @@ SKILL.md          本文件
 | `inspect-media` | `--episode <id>` 返回每幕配图路径、尺寸与来源元数据 |
 | `enqueue` | `--episode <id> [--wait] [--stop-at preview] [--targets <9:16,3:4>] [--safe-zone <id>] [--no-covers] [--no-bgm] [--force-all] [--force-storyboard] [--no-reuse-voice] [--no-reuse-dh]` |
 | `queue-status` | `[--episode <id>]` 查询队列排队与单集进度 |
-| `inspect-qa` | `--episode <id>` 读取 QA 报告、多母版成片、自动封面图、关键帧拼图与交付清单 |
+| `inspect-qa` | `--episode <id>` 读取 QA 报告（含 `repairHints[]`、每幕首帧拼图 `sceneContactSheetUrl`）、多母版成片、封面图与交付清单 |
+| `apply-qa-action` | `--episode <id> (--file <qa.action.json> \| --from-report) [--enqueue] [--wait]` 执行 CP6 `qa.action.v1` 自愈修补并可选自动重排队渲染 |
 | `resolve-review` | `--episode <id> [--note <str>]` 显式标记待处理审片意见已解决并消警 |
+| `maintenance-cleanup` | `[--retention-days <n>] [--episode <id>] [--dry-run] [--include-tts-cache]` 清理已完成剧集超期中间大文件（保留成片与发布包） |
 
 ## 安装与环境配置
 

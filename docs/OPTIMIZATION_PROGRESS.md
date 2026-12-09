@@ -1,8 +1,8 @@
 # 口播工坊（Oral Video Studio）优化进度与能力台账
 
-> **统计快照日期**：`2026-11-30`  
-> **Git 基线**：`master` `9a3f79f`（本轮 P0 / P1 / P2 / P3 及 8 项计划外增强改动当前位于工作区，尚未执行 `git commit`）  
-> **最新校验基线**：`npm run check`（Node 65/65、Remotion `tsc`、Python 7/7 全通过）、`node --check app.js` 通过、`npm test`（16 个测试文件 / 69 条用例全通过）
+> **统计快照日期**：`2026-12-10`  
+> **Git 基线**：`master`（P0–P3 已合入 `e1b9e70`；M1 已合入 `0696c78` / `803b8d0` / `28ec6ff`；M2–M3 已合入 `073bb4e`；M4 随本轮干净基线提交）  
+> **最新校验基线**：`npm run check`（Node 102/102、Remotion `tsc`、Python 8/8 全通过）、`node --check app.js` 通过、`npm test`（29 个测试文件 / 126 条用例全通过）
 
 ---
 
@@ -15,6 +15,11 @@
 | **P2 · 架构模块化与去硬编码** | 拆分单体 `server.mjs`、抽离业务/人名精选词典 | **2 / 2** | ✅ 已完成 | `server/`（11 模块）与 `assets/curated/` + `pipeline/curated.mjs` 已落地 |
 | **P3 · 成片专业度与闭环 QA** | `loudnorm`/字体/ASR 对齐、风格包系统、`06_qa.mjs` | **3 / 3** | ✅ 已完成 | 响度规范、跨平台字体、可选 ASR 对齐、风格包闭环与自动 QA 已全部交付 |
 | **计划外高价值交付** | 配音防截断、标题断行、搜图优化、多画幅、AI 分镜修复、文字图过滤等 | **8 项** | ✅ 已完成 | 均已融入主流水线与控制台，并补齐专项单测 |
+| **M1 · 双模式底座 + 多集队列** | `standalone`/`agent` 模式、`Channel Kit`、剧集工作区、6 认知契约、持久化队列与 CLI/Skill | **M1.1–M1.6** | ✅ 已完成 | 详见 [M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md)（`0696c78` / `28ec6ff`） |
+| **M2 · 一稿三发 + 成品包** | 三平台安全区、自动封面、双母版（9:16 + 3:4）、成品打包、句级 TTS 缓存与 BGM 闪避 | **M2.0–M2.5** | ✅ 已完成 | 详见 [M2_SPEC.md](file:///d:/oral-video-studio/docs/M2_SPEC.md)（`073bb4e`） |
+| **M3 · AutoDL + 动态数字人** | 样片传输调研、`autodl-pro`（HeyGem）队列租约、按需切片与单 `<Video>` 分镜级动态出镜 | **M3.0–M3.4** | ✅ 已完成 | 详见 [M3_SPEC.md](file:///d:/oral-video-studio/docs/M3_SPEC.md)（`073bb4e`） |
+| **M4 · QA 自愈 + 团队收口** | `repairHints[]` / CP6 自愈、存储运维清理、图源拉黑库、黄金文案回归、`app.js` 拆分为 `ui/*.js` | **M4.1–M4.5** | ✅ 已完成 | 详见 [M4_SPEC.md](file:///d:/oral-video-studio/docs/M4_SPEC.md)（本轮基线提交） |
+| **M5 · 远期演进** | AutoDL 尾部 RVM/BiRefNet 实时透明抠像、景深穿插与动态 B-roll、下一代引擎扩充 | **按需立项** | 🗓️ 规划中 | 详见 [PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md) |
 
 ---
 
@@ -75,8 +80,8 @@
 
 ---
 
-## 四、建议下一步路线
+## 四、阶段收口与后续演进建议
 
-1. **建立新的 Git 基线**：原 P0 / P1 / P2 / P3 路线项已全部完成并全绿通过，建议按阶段或模块提交形成稳定基线。
-2. **真机全流程端到端出片验收**：使用真实文案与音色跑通 `npm run make`（含 Stage 7 `06_qa.mjs`），检查 `output/qa-report.json` 与 `qa-contact-sheet.jpg` 成片质感。
-3. **可选持续演进**：如需进一步瘦身前端，可参考 `P2.1` 模式按面板拆分 `app.js`（6,400+ 行）。
+1. **P0–P3 与 M1–M4 已全面收口并锁定基线**：包括原规划的 M4 前端 `app.js` 拆分为 `ui/*.js`（6 个原生 ESM 面板模块）、QA 自愈闭环、磁盘清理、图源拉黑库与 29 文件 / 126 条零外部依赖单元测试均已全绿合入。
+2. **真机全流程端到端出片验收**：使用真实文案与音色跑通双母版 + AutoDL HeyGem 数字人 + 成品打包，结合 `qa-scene-sheet.jpg` 与自愈流程验证实际投放成片质感。
+3. **按需立项 M5 远期演进**：按业务需求适时启动 AutoDL 尾部 RVM/BiRefNet 透明抠像、动态 B-roll 与 BGM 情绪曲库扩充。

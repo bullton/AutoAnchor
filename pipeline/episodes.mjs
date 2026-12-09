@@ -493,7 +493,7 @@ export function syncEpisodeDeliverables(episodeId, { channelId = "", dir = "" } 
   }
 
   const deliverableRe =
-    /^(?:final\.mp4|video_[A-Za-z0-9_-]+\.mp4|cover_[A-Za-z0-9_-]+\.png|cover-frame0(?:\.[A-Za-z0-9_-]+)?\.jpg|subtitles(?:\.[A-Za-z0-9_-]+)?\.srt|qa-report(?:\.[A-Za-z0-9_-]+)?\.json|qa-summary\.json|qa-contact-sheet(?:\.[A-Za-z0-9_-]+)?\.jpg|covers\.json|credits\.json|manifest\.json|publish\.json|xiaohongshu\.txt|wechat_channels\.txt|douyin\.txt)$/;
+    /^(?:final\.mp4|video_[A-Za-z0-9_-]+\.mp4|cover_[A-Za-z0-9_-]+\.png|cover-frame0(?:\.[A-Za-z0-9_-]+)?\.jpg|subtitles(?:\.[A-Za-z0-9_-]+)?\.srt|qa-report(?:\.[A-Za-z0-9_-]+)?\.json|qa-summary\.json|qa-contact-sheet(?:\.[A-Za-z0-9_-]+)?\.jpg|qa-scene-sheet(?:\.[A-Za-z0-9_-]+)?\.jpg|covers\.json|credits\.json|manifest\.json|publish\.json|xiaohongshu\.txt|wechat_channels\.txt|douyin\.txt)$/;
   if (fs.existsSync(p.artifactsDir)) {
     for (const name of fs.readdirSync(p.artifactsDir).sort()) {
       if (!deliverableRe.test(name) || seen.has(name)) continue;

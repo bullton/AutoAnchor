@@ -2718,3 +2718,55 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 8px;
   margin-bottom: 4px;
 }
+.network-candidate-ban {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  z-index: 2;
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  background: rgba(16, 18, 22, 0.82);
+  color: #f8b4b4;
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.network-candidate-ban:hover {
+  background: rgba(185, 28, 28, 0.9);
+  color: #fff;
+}
+.qa-sheet-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.qa-repair-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(232, 163, 61, 0.05);
+}
+.qa-repair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.qa-repair-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.qa-repair-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-dim);
+}

@@ -6,7 +6,7 @@
   <title>口播工坊 · 流水线控制台</title>
   <link rel="stylesheet" href="styles.css" />
   <script src="title-break.js" defer></script>
-  <script src="app.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <div class="ambient" aria-hidden="true"></div>
@@ -948,6 +948,8 @@
             <p>每次运行都会保留配置快照、日志和成片，方便回看与复现。</p>
           </div>
           <div class="head-actions">
+            <span class="mini-tag" id="storageStatsBadge">存储统计中…</span>
+            <button class="btn ghost" id="maintenanceCleanupBtn" type="button">清理中间大文件</button>
             <button class="btn ghost" id="refreshHistory" type="button">刷新</button>
           </div>
         </div>

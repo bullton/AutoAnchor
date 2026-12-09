@@ -1,18 +1,18 @@
 # 口播工坊（Oral Video Studio）架构导览与冷启动手册
 
 > 本文档面向**新开的开发对话或新接手协作者**，目标是让你在不通读上千行大文件的情况下，**30 秒内精确定位要修改的文件、函数锚点与数据契约**。  
-> 优化路线图与进度见 [OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)；产品规划总路线见 [PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md)；M1 实施规格书见 [M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md)；全局硬性规范见 [AGENTS.md](file:///d:/oral-video-studio/AGENTS.md)。
+> 优化路线图与进度见 [OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)；产品规划总路线见 [PRODUCT_ROADMAP.md](file:///d:/oral-video-studio/docs/PRODUCT_ROADMAP.md)；阶段实施规格书见 [M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md) · [M2_SPEC.md](file:///d:/oral-video-studio/docs/M2_SPEC.md) · [M3_SPEC.md](file:///d:/oral-video-studio/docs/M3_SPEC.md) · [M4_SPEC.md](file:///d:/oral-video-studio/docs/M4_SPEC.md)；全局硬性规范见 [AGENTS.md](file:///d:/oral-video-studio/AGENTS.md)。
 
 ---
 
 ## 一、新对话冷启动须知（省上下文指南）
 
 1. **先看全局地图，不盲读源码**：每次新开对话，`AGENTS.md`（及命中路径的 `.agents/rules/*.md`）会自动注入；按需再读本手册第 3、4 节，直接 `grep` / 读取目标区间。
-2. **严禁一上来整文件读取以下 4 个大文件**（总计超 1.1 万行；原单体 `server.mjs` 已拆分至 `server/` 各子模块），请务必先用行号锚点或符号名检索：
-   - `app.js`（6,384 行）→ 用第 4 节功能函数锚点定位
+2. **严禁一上来整文件读取以下 3 个大文件**（原单体 `server.mjs` 已拆分至 `server/` 各子模块；原单体 `app.js` 已按面板拆分至 `ui/*.js` 6 个原生 ESM 模块，详见第 4 节），请务必先用行号锚点或符号名检索：
    - `remotion/src/narrated/variants.tsx`（1,839 行）→ 直接按变体名（如 `HeroBackdropLayout`）检索
    - `pipeline/02_tts.py`（1,762 行）→ 直接按 TTS 引擎名或音频后处理函数检索
    - `pipeline/photos.mjs`（1,050+ 行）→ 直接按图源或评分函数检索
+   - 前端面板已按领域拆分至 `ui/{state,script-voice,preview-layout,motion-plan,run-queue,episodes-channels}.js`（`app.js` 仅为 ESM 入口装配）。
    - 服务端接口已按职责拆分至 `server/context.mjs`、`server/app.mjs`、`server/services/{config-env,media,plan-motion,runner}.mjs` 与 `server/routes/{setup-admin,media,plan,run,static}.mjs`（`server.mjs` 仅为启动入口）。
 3. **跨端同源模块注意同步**：标题断行（3 端）和协议枚举（5 端）不能只改一处（详见第 5 节）。
 
@@ -66,11 +66,12 @@ input/script.txt + input/series.json + assets/materials/* + assets/avatar/* + as
 | **改分镜结构、10 角色 × 24 变体、转场/焦点/节奏枚举** | `pipeline/plan.mjs`, `pipeline/prompts/director.v1.md`, `remotion/src/types.ts`, `agent/schema.json` | `server.mjs`, `02_tts.py` |
 | **改内置 AI 分镜 / 模型截断 / 动效编排 / Prompt 规则** | `pipeline/ai.mjs`, `pipeline/motion.mjs`, `pipeline/prompts.mjs`, `pipeline/prompts.json`, `admin.*` | `remotion/`, `photos.mjs` |
 | **改本地规则分镜（无 AI Key 时的启发式分组）** | `pipeline/01_storyboard.mjs`, `pipeline/plan.mjs`, `pipeline/curated.mjs`, `assets/curated/domain-rules.json` | `ai.mjs`, `02_tts.py` |
-| **改搜图关键词提取、图源筛选、横竖屏得分或避开带字图片** | `pipeline/photo-query.mjs`, `pipeline/photos.mjs`, `pipeline/curated.mjs`, `assets/curated/curated-people.json`, `pipeline/photo_text_score.py`, `pipeline/net-guard.mjs` | `remotion/`, `02_tts.py` |
+| **改搜图关键词提取、图源筛选、横竖屏得分、避开带字图片或图源拉黑库** | `pipeline/photo-query.mjs`, `pipeline/photos.mjs`, `pipeline/photo-blacklist.mjs`, `pipeline/curated.mjs`, `assets/curated/curated-people.json`, `pipeline/photo_text_score.py`, `pipeline/net-guard.mjs` | `remotion/`, `02_tts.py` |
 | **改中文标题断行规则（必须三端同步）** | `pipeline/title-break.mjs`, `title-break.js`, `remotion/src/narrated/titleBreak.ts` | 其余渲染组件 |
 | **改 TTS 配音、CosyVoice 防截断或幕间底噪过渡** | `pipeline/02_tts.mjs`, `pipeline/02_tts.py`, `pipeline/scripts/cosyvoice_nosplit.py`, `pipeline/scripts/cosyvoice3_worker.py`, `pipeline/tts/config.json` | `remotion/`, `photos.mjs` |
 | **改数字人算力调度（AutoDL 弹性部署 HeyGem / Kaggle 兜底）与动态出镜编排** | `pipeline/digital_human.mjs`, `pipeline/digital_human/providers/{base,autodl-pro,kaggle-latentsync}.mjs`, `pipeline/digital_human/autodl_heygem_worker.py`, `pipeline/avatar-staging.mjs`, `remotion/src/narrated/{avatarStaging.ts,AvatarLayer.tsx,NarratedVideo.tsx}` | `photos.mjs`, `variants.tsx` |
-| **改字幕样式/位置、安全区避让、跨平台字体、ASR 对齐、BGM 闪避混音与自动 QA** | `pipeline/safe-zones.mjs`, `pipeline/bgm.mjs`, `pipeline/props-shared.mjs`, `pipeline/fonts.mjs`, `pipeline/asr.mjs`, `pipeline/asr_align.py`, `pipeline/audio-post.mjs`, `pipeline/03_timeline.mjs`, `pipeline/05_compose.mjs`, `pipeline/04b_cover.mjs`, `pipeline/05b_publish_pack.mjs`, `pipeline/qa-checks.mjs`, `pipeline/06_qa.mjs` | `01_storyboard.mjs`, `02_tts.py` |
+| **改字幕样式/位置、安全区避让、跨平台字体、ASR 对齐、BGM 闪避混音与 QA 自愈** | `pipeline/safe-zones.mjs`, `pipeline/bgm.mjs`, `pipeline/props-shared.mjs`, `pipeline/fonts.mjs`, `pipeline/asr.mjs`, `pipeline/asr_align.py`, `pipeline/audio-post.mjs`, `pipeline/03_timeline.mjs`, `pipeline/05_compose.mjs`, `pipeline/04b_cover.mjs`, `pipeline/05b_publish_pack.mjs`, `pipeline/qa-checks.mjs`, `pipeline/06_qa.mjs`, `pipeline/qa-repair.mjs` | `01_storyboard.mjs`, `02_tts.py` |
+| **改存储运维清理、多集归档与剧集契约** | `pipeline/maintenance.mjs`, `pipeline/episodes.mjs`, `pipeline/contracts.mjs`, `pipeline/channels.mjs` | `remotion/`, `02_tts.py` |
 | **改多画幅比例、安全区布局、路径解析与私有配置脱敏** | `pipeline/config.mjs`, `pipeline/private.mjs`, `config/private.example.json` | `02_tts.py`, `photos.mjs` |
 | **改画面视觉主题、风格包系统、24 变体排版、卡点高亮或转场动效** | `remotion/src/theme.ts`, `StyleContext.tsx`, `pipeline/style-packs.mjs`, `styles/packs/*.json`, `narrated/{tokens,layoutBox,sceneMotion,SceneShell,NarratedVideo,Masthead,parts,layouts,variants}.tsx` | `pipeline/02_tts.py` |
 | **改 Agent 无头运行协议与 Job Spec 校验** | `agent/run.mjs`, `agent/schema.json`, `server/services/runner.mjs`, `server/routes/run.mjs` | `app.js`, `remotion/` |
@@ -91,23 +92,23 @@ input/script.txt + input/series.json + assets/materials/* + assets/avatar/* + as
 | `server/services/plan-motion.mjs` | 分镜状态、外部方案导入、单幕导演微调与动效预览 | `storyboardStatus`、`runStoryboardPrep`、`importPlan`、`updateSceneDirector`、`autoMotionAction`、`renderSceneStill` |
 | `server/services/runner.mjs` | 流水线任务调度、断点复用与控制台 `bootstrap` | `startJob`、`startAgentJob`、`executeJob`、`prepareJobReuse`、`computeRunPlan`、`bootstrap` |
 | `server/routes/setup-admin.mjs` | 系统引导、全局配置、AI 与 Prompt 调试接口 | `/api/bootstrap`, `/api/setup*`, `/api/config`, `/api/ai`, `/api/prompts*`, `/api/voicestudio/*`, `/api/script`, `/api/series`, `/api/layout-presets*` |
-| `server/routes/media.mjs` | 音色/头像/素材上传与单幕配图/布局接口 | `/api/voices/*`, `/api/avatars*`, `/api/materials/*`, `/api/scene/photo`, `/api/scene/network/*`, `/api/layout/templates*`, `/api/scene/layout` |
+| `server/routes/episodes.mjs` | 频道/剧集/队列、QA 报告与自愈、单句试听、AutoDL 状态与存储清理接口 | `/api/channels*`, `/api/episodes*`, `/api/episodes/:id/qa*`, `/api/queue*`, `/api/tts/preview-sentence`, `/api/digital-human/autodl/*`, `/api/maintenance/*` |
+| `server/routes/media.mjs` | 音色/头像/素材上传、单幕配图/布局与图源黑名单接口 | `/api/voices/*`, `/api/avatars*`, `/api/materials/*`, `/api/scene/photo`, `/api/scene/network/*`, `/api/photos/blacklist*`, `/api/layout/templates*`, `/api/scene/layout` |
 | `server/routes/plan.mjs` | 分镜准备、外部方案导入导出、单幕导演微调与动效预览 | `/api/storyboard*`, `/api/plan*`, `/api/scene/director`, `/api/motion*`, `/api/scene/still` |
 | `server/routes/run.mjs` | 流水线运行、Agent 入口、历史任务与 SSE 事件流 | `/api/run*`, `/api/agent/run`, `/api/runs*`, `/api/events` |
-| `server/routes/static.mjs` | 运行媒体流与控制台静态资源 | `/media/*`, `/assets/avatar/*`, `/favicon.ico`, `index.html`/`setup.html`/`admin.html` 等 |
+| `server/routes/static.mjs` | 运行媒体流与控制台原生 ESM 静态资源 | `/media/*`, `/assets/avatar/*`, `/ui/*.js`, `/favicon.ico`, `index.html`/`setup.html`/`admin.html` |
 
-### 2. `app.js`（6,384 行，原生控制台前端逻辑）
+### 2. 前端原生 ESM 面板模块地图（`app.js` + `ui/*.js`，零构建步骤）
 
-| 行号锚点 | 功能模块 | 关键函数 |
+| 模块路径 | 职责分区 | 关键函数与导出 |
 | :--- | :--- | :--- |
-| `L157` | 画布安全区与预览框几何计算（对齐 Remotion `useSafeBox`） | 安全区计算工具函数 |
-| `L1084 / L1100` | 本地 VoiceStudio 探活与拉起 | `refreshVoiceStudio` / `startVoiceStudio` |
-| `L1257 / L1620` | 语音裁剪 & 布局预设保存 | `saveTrim` / `saveLayoutPreset` |
-| `L1980 / L2298 / L2311` | 逐幕动效与渲染参数面板 | `applyMotion` / `refreshRenderSummary` / `refreshMotionPanel` |
-| `L2395 / L2587` | `/admin` 规则加载与单幕 Prompt 调试抽屉 | `loadPromptRules` / `loadPromptDebug` |
-| `L2773 / L2823 / L2996` | 真实静帧渲染、外部导演方案导出导入、分镜总览刷新 | `renderRealSceneStill` / `refreshPlanState` / `importPlanFile` / `refreshStoryboardMeta` |
-| `L4150 / L4467` | 单幕网络搜图应用与单幕布局保存 | `applySceneNetwork` / `saveSceneLayout` |
-| `L4730 / L4782 / L5146` | 全局保存、启动全流程任务、运行历史回放 | `saveAll` / `startRun` / `loadHistory` / `applyRunConfig` |
+| `ui/state.js` | 共享状态、核心常量、布局归一化与 `uiHooks` 注册器 | `state`、`uiHooks`、`registerUiHooks`、`normalizeLayout`、`computeSafeBox`、`ASPECT_PRESETS`、`switchTab`、`api`、`toast` |
+| `ui/script-voice.js` | Step 01 创作、系列名、逐句预览与 Step 02 配音控制 | `handleScriptChanged`、`previewSeriesCopy`、`renderProviders`、`renderAdvanced`、`saveTrim`、`renderAiConfig` |
+| `ui/preview-layout.js` | Step 03 画面预览画布、安全区叠加、布局编辑、素材与网络选图拉黑 | `previewCanvasMetrics`、`previewSceneHtml`、`safeZoneOverlayHtml`、`renderLayoutPanel`、`renderStyleGrid`、`renderMaterials`、`blacklistNetworkCandidate` |
+| `ui/motion-plan.js` | 动效工坊、Prompt 规则卡片与抽屉、外部导演与风格包交互 | `renderMotionLab`、`applyMotion`、`renderPromptRulesCard`、`loadPromptDebug`、`importPlanFile`、`confirmStoryboardReset` |
+| `ui/run-queue.js` | Step 04 运行台、双母版/封面切换、QA 拼图/修复建议与 Step 05 运行历史 | `payload`、`saveAll`、`startRun`、`renderResultMastersAndCovers`、`renderQaCard`（含 `qaAutoRepairBtn`）、`connectEvents`、`loadHistory` |
+| `ui/episodes-channels.js` | 频道模板、剧集管理、批量队列、人工审片打回、发布文案复制与存储清理 | `selectEpisode`、`openChannelModal`、`submitBatchEnqueue`、`submitEpisodeReview`、`refreshStorageStats`、`runMaintenanceCleanup`、`bindM1` |
+| `app.js` | 精简 ESM 入口，装配 `uiHooks`、全局事件与初始化 | `registerUiHooks(...)`、`bind()`、`init()` |
 
 ### 3. 其他中等体量核心文件索引
 
@@ -154,7 +155,10 @@ input/script.txt + input/series.json + assets/materials/* + assets/avatar/* + as
 | `tests/server-modular.test.mjs` | `server/` 模块化结构及 HTTP 路由分发、脱敏与 SSRF 防护集成验证 |
 | `tests/audio-font-asr.test.mjs` | 两遍 `loudnorm` 测量与滤波、跨平台字幕字体探测及 ASR 词级时间轴对齐 |
 | `tests/style-packs.test.mjs` | `styles/packs/*.json` 风格包校验、`resolvePropsStyle` 与 `/api/style-packs*` 闭环 |
-| `tests/qa.test.mjs` | `06_qa.mjs` / `qa-checks.mjs` 黑帧/音画差/响度检测与关键帧拼图生成 |
+| `tests/qa.test.mjs` | `06_qa.mjs` / `qa-checks.mjs` 黑帧/音画差/响度/缺图/单幕静止/安全区碰撞/每幕首帧拼图与 `repairHints` |
+| `tests/qa-repair.test.mjs` | `auditScenePacing`、`auditSafeZoneCollisions`、`generateSceneContactSheet`、`applyQaActionToEpisode` 全阶段自愈与 CLI/HTTP 闭环 |
+| `tests/archive-blacklist.test.mjs` | `maintenance.mjs` 过期中间文件清理、`photo-blacklist.mjs` 图源过滤 API 及 `/ui/*.js` 静态路由防护 |
+| `tests/golden-regression.test.mjs` | 2 条黄金文案全离线端到端回归（`01_storyboard → 01b → 03_timeline 双母版 → 封面规格 → 发布包 → QA 自愈`） |
 
 ### 2. 标准校验命令（每次改动后必跑）
 
@@ -165,6 +169,9 @@ npm run check
 # 2. 前端原生控制台 JS 语法检查
 node --check app.js
 
-# 3. 运行全部单元测试（16 文件 / 69 用例）
+# 3. 运行全部单元测试（29 文件 / 126 用例）
 npm test
+
+# 4. 单独运行黄金文案离线回归门禁
+npm run test:golden
 ```

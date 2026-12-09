@@ -29,6 +29,8 @@ import {
   updateEpisode,
 } from "../../pipeline/episodes.mjs";
 import { writeEpisodeContract } from "../../pipeline/contracts.mjs";
+import { applyQaActionToEpisode, buildQaActionFromReport } from "../../pipeline/qa-repair.mjs";
+import { cleanupOldEpisodes, inspectStorageStats } from "../../pipeline/maintenance.mjs";
 import { PHOTO_EXTS } from "../../pipeline/props-shared.mjs";
 import {
   MATERIAL_DIR,
@@ -422,6 +424,8 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
     const qaReport = readJson(path.join(artDir, "qa-report.json"), null);
     const sheetPath = path.join(artDir, "qa-contact-sheet.jpg");
     const hasSheet = fs.existsSync(sheetPath);
+    const sceneSheetPath = path.join(artDir, "qa-scene-sheet.jpg");
+    const hasSceneSheet = fs.existsSync(sceneSheetPath);
     const finalPath = path.join(artDir, "final.mp4");
 
     const artEntries = fs.existsSync(artDir) ? fs.readdirSync(artDir).sort() : [];
@@ -430,14 +434,26 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
       const tag = name.slice("video_".length, -".mp4".length);
       const taggedQa = readJson(path.join(artDir, `qa-report.${tag}.json`), null);
       const taggedProps = readJson(path.join(artDir, `props.${tag}.json`), null);
+      const taggedSceneSheet = path.join(artDir, `qa-scene-sheet.${tag}.jpg`);
       masters.push({
         tag,
         aspectRatio: taggedProps?.meta?.aspectRatio || tag.replace("x", ":"),
         filename: name,
         path: path.join(artDir, name),
         url: `${epBaseUrl}/${name}`,
+        ...(fs.existsSync(taggedSceneSheet) ? { sceneContactSheetUrl: `${epBaseUrl}/qa-scene-sheet.${tag}.jpg` } : {}),
         qaReport: taggedQa,
       });
+    }
+    const hintSeen = new Set();
+    const repairHints = [];
+    for (const srcReport of [qaReport, ...masters.map((m) => m.qaReport)].filter(Boolean)) {
+      for (const h of Array.isArray(srcReport.repairHints) ? srcReport.repairHints : []) {
+        const key = `${h.stage}|${h.checkId}|${h.sceneId || ""}|${h.reason}`;
+        if (hintSeen.has(key)) continue;
+        hintSeen.add(key);
+        repairHints.push(h);
+      }
     }
     const covers = [];
     for (const name of artEntries.filter((n) => /^cover_[A-Za-z0-9_-]+\.png$/.test(n))) {
@@ -461,8 +477,11 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
       masters,
       covers,
       publishPackManifest,
+      repairHints,
       contactSheetPath: hasSheet ? sheetPath : "",
       contactSheetUrl: hasSheet ? `${epBaseUrl}/qa-contact-sheet.jpg` : "",
+      sceneContactSheetPath: hasSceneSheet ? sceneSheetPath : "",
+      sceneContactSheetUrl: hasSceneSheet ? `${epBaseUrl}/qa-scene-sheet.jpg` : "",
       finalVideoPath: fs.existsSync(finalPath) ? finalPath : "",
       finalVideoUrl: fs.existsSync(finalPath) ? `${epBaseUrl}/final.mp4` : "",
       deliverables: detail.deliverables.map((name) => path.join(detail.paths.deliverablesDir, name)),
@@ -473,6 +492,95 @@ export async function handleEpisodeRoutes(req, res, { pathname, url }) {
       ),
       review: detail.review,
     });
+    return true;
+  }
+
+  const epQaActionMatch = pathname.match(/^\/api\/episodes\/([A-Za-z0-9_-]+)\/qa\/apply-action$/);
+  if (epQaActionMatch && req.method === "POST") {
+    const channelId = url.searchParams.get("channel") || "";
+    const detail = getEpisode(epQaActionMatch[1], { channelId });
+    if (!detail) {
+      sendJson(res, 404, { error: `剧集不存在：${epQaActionMatch[1]}` });
+      return true;
+    }
+    const body = await readBody(req);
+    try {
+      let rawAction = body?.qaAction || body?.action;
+      if (!rawAction || body?.fromReport === true) {
+        const qaReport = readJson(path.join(detail.paths.artifactsDir, "qa-report.json"), null);
+        if (!qaReport) throw new Error("该剧集暂无 qa-report.json，无法从报告生成修复动作");
+        rawAction = buildQaActionFromReport(qaReport, { runId: detail.episode.latestRunId || "" });
+      }
+      const result = applyQaActionToEpisode(detail.episode.id, rawAction, {
+        channelId: detail.episode.channelId,
+        autoResolveReview: body?.autoResolveReview !== false,
+      });
+      broadcast("episode", result.episode);
+
+      let queued = null;
+      if (body?.enqueue === true) {
+        const created = defaultQueue.enqueue([
+          {
+            episodeId: detail.episode.id,
+            channelId: detail.episode.channelId,
+            title: detail.episode.title || detail.episode.id,
+            stopAt: "",
+            options: {
+              resume: true,
+              forceStoryboard: Boolean(result.rerunHint?.forceStoryboard),
+              forceAll: false,
+              reuseVoice: true,
+              reuseDigitalHuman: true,
+              source: body?.source || "qa-repair",
+            },
+          },
+        ]);
+        const updated = updateEpisode(detail.episode.id, { status: "queued" }, { channelId: detail.episode.channelId });
+        broadcast("episode", updated);
+        queued = {
+          queueItemId: created[0].id,
+          position: created[0].position,
+          queue: defaultQueue.snapshot(),
+        };
+      }
+      sendJson(res, 200, { ...result, ...(queued ? { queued } : {}) });
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  // ---------- Maintenance & Storage Cleanup ----------
+  if (pathname === "/api/maintenance/storage" && req.method === "GET") {
+    const priv = readPrivate();
+    const retentionParam = url.searchParams.get("retentionDays");
+    const retentionDays = retentionParam !== null && retentionParam !== ""
+      ? Number(retentionParam)
+      : Number(priv.maintenance?.retentionDays ?? 7);
+    const includeTtsCache = url.searchParams.get("includeTtsCache") === "1";
+    sendJson(res, 200, inspectStorageStats({ retentionDays, includeTtsCache }));
+    return true;
+  }
+
+  if (pathname === "/api/maintenance/cleanup" && req.method === "POST") {
+    const body = await readBody(req);
+    const priv = readPrivate();
+    const retentionDays = body?.retentionDays !== undefined
+      ? Number(body.retentionDays)
+      : Number(priv.maintenance?.retentionDays ?? 7);
+    try {
+      const result = cleanupOldEpisodes({
+        episodeId: String(body?.episodeId || "").trim(),
+        channelId: String(body?.channelId || "").trim(),
+        retentionDays,
+        dryRun: body?.dryRun === true,
+        includeTtsCache: body?.includeTtsCache === true,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const code = /不存在/.test(err?.message || "") ? 404 : 400;
+      sendJson(res, code, { error: err?.message || String(err) });
+    }
     return true;
   }
 

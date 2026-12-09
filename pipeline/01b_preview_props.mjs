@@ -78,7 +78,7 @@ for (const scene of rawScenes) {
   const exists = PHOTO_EXTS.some((ext) => fs.existsSync(path.join(photoDir, `${key}${ext}`)));
   if (!exists) fetchRequests.push({ key, query: scene.photoQuery, wikiTitle: scene.wikiTitle });
 }
-if (fetchRequests.length) {
+if (fetchRequests.length && process.env.OD_SKIP_PHOTO_FETCH !== "1") {
   console.log(`[01b] 预览补图：${fetchRequests.length} 张（${fetchRequests.map((item) => item.key).join(", ")}）`);
   try {
     const result = await fetchMissingPhotos(

@@ -29,6 +29,7 @@ assets/avatar/*
 !assets/avatar/.gitkeep
 assets/photos/*
 !assets/photos/.gitkeep
+assets/photos/blacklist.json
 assets/materials/*
 !assets/materials/.gitkeep
 assets/voice-ref/*

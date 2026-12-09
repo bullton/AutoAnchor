@@ -1,8 +1,8 @@
 # 口播工坊（Oral Video Studio）持续交付视频工厂 · 产品规划路线图
 
-> **文档状态**：已定稿规划基线（`2026-12-01`）  
-> **前序能力台账**：[OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)（P0–P3 已交付并合入基线）  
-> **当前启动规格**：[M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md)（M1 实施规格书，可作为下一开发阶段唯一施工依据）  
+> **文档状态**：M1–M4 已全部交付并验收通过（`2026-12-10`），当前进入 M5 按需演进期  
+> **前序能力台账**：[OPTIMIZATION_PROGRESS.md](file:///d:/oral-video-studio/docs/OPTIMIZATION_PROGRESS.md)（P0–P3 与 M1–M4 已全部交付并合入基线）  
+> **各阶段实施规格**：[M1_SPEC.md](file:///d:/oral-video-studio/docs/M1_SPEC.md) · [M2_SPEC.md](file:///d:/oral-video-studio/docs/M2_SPEC.md) · [M3_SPIKE_SAMPLE_TRANSFER.md](file:///d:/oral-video-studio/docs/M3_SPIKE_SAMPLE_TRANSFER.md) · [M3_SPEC.md](file:///d:/oral-video-studio/docs/M3_SPEC.md) · [M4_SPEC.md](file:///d:/oral-video-studio/docs/M4_SPEC.md)  
 > **项目定位**：面向小团队的 **可批量复制、全自动、双模式口播视频工厂**——以 **数字人 + Remotion 动画** 稳定量产为核心，主攻 **小红书 / 视频号 / 抖音** 一稿三发。
 
 ---
@@ -75,13 +75,13 @@ flowchart LR
 
 ## 三、M1–M5 分阶段路线图与阶段目标（DoD）
 
-| 里程碑 | 阶段名称 | 核心阶段目标 | 预计周期 | 阶段验收标准（DoD） |
-| :---: | :--- | :--- | :---: | :--- |
-| **M1** | **双模式底座 + 多集队列 + WorkBuddy 工具链** | 打破单集覆盖与单任务锁；打通独立模式与 WorkBuddy Agent 全自动闭环 | 1.5–2 周 | • `standalone` / `agent` 模式一键切换，Agent 模式零内部 AI Key 依赖<br>• 支持 `Channel Kit` 频道模板导入导出<br>• 一次入队 5 篇文案自动串行出片，互不覆盖，单条失败不中断整批<br>• WorkBuddy 通过 `agent/cli.mjs` + 新版 `SKILL.md` 全自动直出，WebUI 实时监控与审片 |
-| **M2** | **方案 B 一稿三发 + 成品包 + 句级配音** | 单集产出从“裸视频”升级为“三平台直接可上架成品包”，修改返工提速 80% | 1.5–2 周 | • 单次配音复用输出 `video_9x16.mp4` + `video_3x4.mp4` 双母版<br>• 自动渲染 `3:4` 与 `9:16` 封面 + 三平台标题/正文/标签/字幕打包输出<br>• 三平台安全区叠加预览与字幕避让上线<br>• 改 1 句错字仅重配 1 句（`<5s`）；BGM 闪避引擎就绪（无曲库自动跳过） |
-| **M3** | **AutoDL 弹性部署（HeyGem）+ 动态数字人融合** | 解除 Kaggle 单点瓶颈；实现数字人随内容动态变化位置、大小、形态与切画面 | 1.5–2 周 | • 先完成样片复用/传输技术调研<br>• 落地 `autodl-pro` Provider（弹性部署 `dep-create` / 队列租约 / 自动 `dep-stop`）<br>• 每幕支持独立 `avatar` 调度与 10–14 帧平滑补间过渡，全程唇形同步不漂移<br>• 支持重点幕按需推理，60s 成片稳定在 5–10 分钟内产出 |
-| **M4** | **全自动 QA 自愈闭环 + 团队复制收口** | 达成无人值守长期运转、QA 自动修补、15 分钟跨机复制与磁盘可控 | 1–1.5 周 | • QA 覆盖缺图、单幕静止超长、安全区碰撞与每幕首帧拼图，输出 `repairHints` 供 Agent 自动修补重跑<br>• WebUI 逐幕审片打回 + 自动清理已完成中间大文件 + 网络图源拉黑库<br>• 按面板拆分 `app.js` 单体，建立黄金文案端到端回归集 |
-| **M5** | **远期演进（透明抠像融合 + 下一代引擎）** | 画面观感跃升至演播室景深融合，支持动态视频素材与高表现力数字人引擎 | 按需演进 | • AutoDL 尾部串接 RVM/BiRefNet 实时抠像输出 Alpha 通道，实现无边框透明数字人 + 大字压身后的景深穿插<br>• 按需接入 MuseTalk 1.5 / LatentSync 1.5（AutoDL） / EchoMimic V2 / LivePortrait<br>• 支持 MP4/MOV 动态 B-roll 素材、BGM 曲库建设与按需群通知/投放复盘 |
+| 里程碑 | 阶段名称 | 当前状态 | 核心阶段目标 | 预计周期 | 阶段验收标准（DoD） |
+| :---: | :--- | :---: | :--- | :---: | :--- |
+| **M1** | **双模式底座 + 多集队列 + WorkBuddy 工具链** | ✅ 已交付（`0696c78` / `28ec6ff`） | 打破单集覆盖与单任务锁；打通独立模式与 WorkBuddy Agent 全自动闭环 | 1.5–2 周 | • `standalone` / `agent` 模式一键切换，Agent 模式零内部 AI Key 依赖<br>• 支持 `Channel Kit` 频道模板导入导出<br>• 一次入队 5 篇文案自动串行出片，互不覆盖，单条失败不中断整批<br>• WorkBuddy 通过 `agent/cli.mjs` + 新版 `SKILL.md` 全自动直出，WebUI 实时监控与审片 |
+| **M2** | **方案 B 一稿三发 + 成品包 + 句级配音** | ✅ 已交付（`073bb4e`） | 单集产出从“裸视频”升级为“三平台直接可上架成品包”，修改返工提速 80% | 1.5–2 周 | • 单次配音复用输出 `video_9x16.mp4` + `video_3x4.mp4` 双母版<br>• 自动渲染 `3:4` 与 `9:16` 封面 + 三平台标题/正文/标签/字幕打包输出<br>• 三平台安全区叠加预览与字幕避让上线<br>• 改 1 句错字仅重配 1 句（`<5s`）；BGM 闪避引擎就绪（无曲库自动跳过） |
+| **M3** | **AutoDL 弹性部署（HeyGem）+ 动态数字人融合** | ✅ 已交付（`073bb4e`） | 解除 Kaggle 单点瓶颈；实现数字人随内容动态变化位置、大小、形态与切画面 | 1.5–2 周 | • 先完成样片复用/传输技术调研<br>• 落地 `autodl-pro` Provider（弹性部署 `dep-create` / 队列租约 / 自动 `dep-stop`）<br>• 每幕支持独立 `avatar` 调度与 10–14 帧平滑补间过渡，全程唇形同步不漂移<br>• 支持重点幕按需推理，60s 成片稳定在 5–10 分钟内产出 |
+| **M4** | **全自动 QA 自愈闭环 + 团队复制收口** | ✅ 已交付（M4 基线） | 达成无人值守长期运转、QA 自动修补、15 分钟跨机复制与磁盘可控 | 1–1.5 周 | • QA 覆盖缺图、单幕静止超长、安全区碰撞与每幕首帧拼图，输出 `repairHints` 供 Agent 自动修补重跑<br>• WebUI 逐幕审片打回 + 自动清理已完成中间大文件 + 网络图源拉黑库<br>• 按面板拆分 `app.js` 单体，建立黄金文案端到端回归集 |
+| **M5** | **远期演进（透明抠像融合 + 下一代引擎）** | 🗓️ 按需立项 | 画面观感跃升至演播室景深融合，支持动态视频素材与高表现力数字人引擎 | 按需演进 | • AutoDL 尾部串接 RVM/BiRefNet 实时抠像输出 Alpha 通道，实现无边框透明数字人 + 大字压身后的景深穿插<br>• 按需接入 MuseTalk 1.5 / LatentSync 1.5（AutoDL） / EchoMimic V2 / LivePortrait<br>• 支持 MP4/MOV 动态 B-roll 素材、BGM 曲库建设与按需群通知/投放复盘 |
 
 ---
 
@@ -95,14 +95,14 @@ flowchart LR
 - **持久化批量队列**：将 [runner.mjs](file:///d:/oral-video-studio/server/services/runner.mjs) 的单任务锁升级为磁盘持久化 FIFO 队列（`output/queue.json`），支持多条入队、失败隔离与重启状态恢复。
 - **WorkBuddy 细粒度 CLI & WebUI 双模式**：新增 `agent/cli.mjs` 并重写 [SKILL.md](file:///d:/oral-video-studio/SKILL.md)；WebUI 补充频道切换、剧集抽屉、队列监控与审片打回面板。
 
-#### M2 · 方案 B 一稿三发 + 成品包 + 句级配音
+#### M2 · 方案 B 一稿三发 + 成品包 + 句级配音（详细规格见 [M2_SPEC.md](file:///d:/oral-video-studio/docs/M2_SPEC.md)）
 - **双母版复用分叉**：改造 [03_timeline.mjs](file:///d:/oral-video-studio/pipeline/03_timeline.mjs)、[04_render.mjs](file:///d:/oral-video-studio/pipeline/04_render.mjs)、[05_compose.mjs](file:///d:/oral-video-studio/pipeline/05_compose.mjs)、[06_qa.mjs](file:///d:/oral-video-studio/pipeline/06_qa.mjs) 支持 `--aspect <9:16|3:4>` 与 `--tag`，复用单次上游产物输出 `video_9x16.mp4` 与 `video_3x4.mp4`。
 - **自动封面与三平台发布包**：在 [Root.tsx](file:///d:/oral-video-studio/remotion/src/Root.tsx) 注册 `<Still id="CoverImage" />`，自动生成 `cover_xhs_3x4.png`、`cover_wx_3x4.png`（兼顾视频号转发中心裁剪区）、`cover_dy_9x16.png`；新增 `05b_publish_pack.mjs` 打包平台文案、`.srt` 与图片版权清单至 `deliverables/`。
 - **三平台安全区交集**：新增 `pipeline/safe-zones.mjs`，提供抖音 / 视频号 / 小红书及三平台交集遮挡区定义，WebUI 预览叠加安全框，字幕定位自动避开 UI 遮挡区。
 - **句级 TTS 缓存与频道读音词典**：改造 [02_tts.py](file:///d:/oral-video-studio/pipeline/02_tts.py) 实现 `tts-cache/<provider>-<voiceHash>-<sentenceHash>.wav` 缓存命中复用 + 多音字/专有名词前置替换 + 单句试听重配。
 - **BGM 混音与人声闪避引擎**：升级 [audio-post.mjs](file:///d:/oral-video-studio/pipeline/audio-post.mjs) 与 [05_compose.mjs](file:///d:/oral-video-studio/pipeline/05_compose.mjs)，支持基于 `assets/bgm/` 的情绪匹配、防连期重复轮换与 `sidechaincompress` 自动闪避（`-14` 至 `-18 dB`），输出 `-16 LUFS` 立体声 AAC；曲库为空时自动跳过、零报错。
 
-#### M3 · AutoDL 弹性部署（HeyGem）+ 动态数字人融合
+#### M3 · AutoDL 弹性部署（HeyGem）+ 动态数字人融合（详细规格见 [M3_SPEC.md](file:///d:/oral-video-studio/docs/M3_SPEC.md)）
 - **Pre-M3 专项调研（Spike，不动业务代码）**：
   - 针对弹性部署「停机释放容器」特性与「数字人参考底片按频道高频复用」特征，完成 3 种样片托管/传输方案对比并定案：
     1. 频道参考底片随推理依赖固化进 AutoDL 私有镜像；
@@ -119,7 +119,7 @@ flowchart LR
   - 扩展 `storyboard.plan.v1` 与 [types.ts](file:///d:/oral-video-studio/remotion/src/types.ts)，为每幕增加可选 `avatar` 调度字段：`preset`（`hero-full` / `half-split` / `corner-pip` / `bottom-center` / `hidden`）、`x`、`y`、`width`、`shape`、`zLayer`（预留 `front` / `behind-text`）。
   - 在 [NarratedVideo.tsx](file:///d:/oral-video-studio/remotion/src/narrated/NarratedVideo.tsx) 顶层保持**唯一连续的 `<Video>` 实例**确保全程唇形同步不漂移；[AvatarLayer.tsx](file:///d:/oral-video-studio/remotion/src/narrated/AvatarLayer.tsx) 在幕切换的 10–14 帧内对位置、尺寸、圆角与透明度做平滑补间动画，且每幕内部 `computeSafeBox` 按当前幕生效的数字人矩形动态避让（兼容 `9:16` 与 `3:4`）。
 
-#### M4 · 全自动 QA 自愈闭环 + 团队复制收口
+#### M4 · 全自动 QA 自愈闭环 + 团队复制收口（详细规格见 [M4_SPEC.md](file:///d:/oral-video-studio/docs/M4_SPEC.md)）
 - **生产级 QA 门禁与自愈闭环**：升级 `pipeline/qa-checks.mjs` 与 [06_qa.mjs](file:///d:/oral-video-studio/pipeline/06_qa.mjs)，新增缺图检测、单幕静止 `>10s` 检测、三平台安全区碰撞检测、按「每幕首帧」抽帧拼图，并输出结构化 `repairHints[]` 供 WorkBuddy Agent 读取并自动修补重渲。
 - **审片打回与存储运维**：WebUI 成片区支持逐幕标记问题写入 `review.json`；任务进入 `ready` / `published` 超过保留天数后自动清理 `slides.mp4` 等大体积中间产物；网络搜图增加 `blacklist.json` 拉黑低质/带水印图源。
 - **前端模块化与黄金回归集**：参考后端 `P2.1` 拆分模式，将 6,384 行 [app.js](file:///d:/oral-video-studio/app.js) 按面板拆为原生 ESM 模块（保持零构建、零根目录依赖）；固化 2 条黄金测试文案作为发版回归门禁。
@@ -158,4 +158,4 @@ M3 的 `autodl-pro` Provider 将推理通信收敛为标准 HTTP Worker 协议�
    - **M1**：`channels-episodes.test.mjs`、`queue.test.mjs`、`dual-mode-cli.test.mjs`、`contracts.test.mjs`
    - **M2**：`dual-master.test.mjs`、`bgm-ducking.test.mjs`、`safe-zone-cover.test.mjs`、`tts-sentence-cache.test.mjs`
    - **M3**：`autodl-provider.test.mjs`、`avatar-staging.test.mjs`
-   - **M4**：`qa-repair.test.mjs`、`archive-blacklist.test.mjs`
+   - **M4**：`qa-repair.test.mjs`、`archive-blacklist.test.mjs`、`golden-regression.test.mjs`
