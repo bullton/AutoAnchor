@@ -21,6 +21,7 @@ import {
   normalizePlanDetailed,
   planToScenes,
   roleOfLayout,
+  sceneCountBounds,
   variantsOfRole,
   variantLayout,
 } from "./plan.mjs";
@@ -211,12 +212,18 @@ function joinSentences(list) {
   return list.join(" ");
 }
 
-/** 按字数做 DP 分组，幕数取 5–8，尽量均匀且单幕不超过约 90 字 */
+/** 按字数做 DP 分组；短文案取 5–8 幕，长文案按总句数动态扩展幕数 */
 function planGroups(list) {
+  if (!list.length) return [];
   const lens = list.map((s) => s.length);
   const totalChars = lens.reduce((a, b) => a + b, 0);
-  const minK = Math.min(5, list.length);
-  const maxK = Math.min(8, list.length);
+  const isLong = list.length > 31;
+  const bounds = isLong ? sceneCountBounds(list.length) : null;
+  const maxPerScene = isLong ? Math.max(4, Math.min(6, Math.ceil(list.length / 16))) : 4;
+  const minK = isLong
+    ? Math.min(list.length, Math.max(bounds.min, Math.ceil(list.length / maxPerScene)))
+    : Math.min(5, list.length);
+  const maxK = isLong ? Math.min(list.length, bounds.max) : Math.min(8, list.length);
 
   const solve = (K) => {
     const avg = totalChars / K;
@@ -231,8 +238,8 @@ function planGroups(list) {
         for (let j = i - 1; j >= k - 1; j -= 1) {
           chars += lens[j];
           const count = i - j;
-          if (count > 4) break;
-          if (k === 1 && count > 3) continue;
+          if (count > maxPerScene) break;
+          if (k === 1 && count > Math.min(3, maxPerScene)) continue;
           let cost = ((chars - avg) ** 2) / 100;
           if (chars > 92 && count > 1) cost += 240;
           if (chars > 120) cost += 900;
@@ -263,7 +270,14 @@ function planGroups(list) {
     if (!res) continue;
     if (!best || res.cost < best.cost) best = { ...res, K };
   }
-  if (!best) return [list.map((_, i) => i)];
+  if (!best) {
+    const groups = [];
+    const step = Math.max(1, maxPerScene);
+    for (let start = 0; start < list.length; start += step) {
+      groups.push([start, Math.min(list.length, start + step)]);
+    }
+    return groups;
+  }
   return best.groups;
 }
 
@@ -501,7 +515,8 @@ function readExternalPlan() {
     }
     const detailed = normalizePlanDetailed(raw, sentences.length);
     if (!detailed.ok || !detailed.scenes) {
-      console.warn(`[01] 外部方案结构不合格（需连续覆盖 ${sentences.length} 句、4-9 幕），已忽略`);
+      const bounds = sceneCountBounds(sentences.length);
+      console.warn(`[01] 外部方案结构不合格（需连续覆盖 ${sentences.length} 句、${bounds.min}-${bounds.max} 幕），已忽略`);
       return null;
     }
     return {

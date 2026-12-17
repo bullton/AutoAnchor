@@ -24,7 +24,7 @@ SIDECAR_DIR = BACKEND / "engines" / "cosyvoice_subprocess"
 CHECKOUT = Path(os.environ.get("OD_COSYVOICE_VENDOR") or ROOT / "vendor" / "CosyVoice")
 MODEL_DIR = Path(os.environ.get("OD_COSYVOICE3_MODEL") or ROOT / "models" / "Fun-CosyVoice3-0.5B")
 SAMPLE_RATE = 24_000
-DEFAULT_CHUNK_CHARS = 100
+DEFAULT_CHUNK_CHARS = 90
 MAX_CHUNK_CHARS = 130
 DEFAULT_MAX_CHUNK_SEC = 29.0
 
@@ -51,25 +51,58 @@ def load_engine():
     return sidecar, model
 
 
+def _clean_script_text(raw_text: str) -> str:
+    """Collapse whitespace while preserving a single space between adjacent ASCII words/numbers."""
+    import re
+
+    marked = re.sub(r"(?<=[A-Za-z0-9])[ \t]+(?=[A-Za-z0-9])", "\x00", str(raw_text or ""))
+    compact = re.sub(r"\s+", "", marked)
+    return compact.replace("\x00", " ")
+
+
 def _pieces(text: str, limit: int):
-    """Split on sentence ends and pack groups that the model handles reliably."""
+    """Split on sentence ends, keep closing quotes attached, and rebalance short tail chunks."""
     import re
 
     if limit <= 0 or len(text) <= limit:
         return [text]
-    sents = [s for s in re.split(r"(?<=[。！？；!?;])", text) if s.strip()]
+    raw_sents = [s for s in re.split(r"(?<=[。！？；!?;])", text) if s]
+    sents = []
+    for part in raw_sents:
+        if sents:
+            m = re.match(r'^([”’」』"\'）)]+)(.*)$', part, flags=re.S)
+            if m:
+                sents[-1] += m.group(1)
+                part = m.group(2)
+        if part:
+            sents.append(part)
     if not sents:
         return [text]
-    groups, cur = [], ""
+    group_sents, cur, cur_len = [], [], 0
     for s in sents:
-        if cur and len(cur) + len(s) > limit:
-            groups.append(cur)
-            cur = s
+        if cur and cur_len + len(s) > limit:
+            group_sents.append(cur)
+            cur, cur_len = [s], len(s)
         else:
-            cur += s
+            cur.append(s)
+            cur_len += len(s)
     if cur:
-        groups.append(cur)
-    return groups
+        group_sents.append(cur)
+    if len(group_sents) >= 2 and len("".join(group_sents[-1])) < 32:
+        merged = group_sents[-2] + group_sents[-1]
+        orig_tail = len("".join(group_sents[-1]))
+        best_k, best_diff = None, None
+        for k in range(1, len(merged)):
+            left = "".join(merged[:k])
+            right = "".join(merged[k:])
+            if len(left) <= limit and len(right) <= limit and min(len(left), len(right)) > orig_tail:
+                diff = abs(len(left) - len(right))
+                if best_diff is None or diff < best_diff:
+                    best_k, best_diff = k, diff
+        if best_k is not None:
+            group_sents[-2] = merged[:best_k]
+            group_sents[-1] = merged[best_k:]
+    return ["".join(gs) for gs in group_sents]
 
 
 def _split_half(text: str):
@@ -170,7 +203,7 @@ def _synth(model, sidecar, v3, text: str, prompt_text: str, prompt_wav: str, spe
     return torch.cat(pieces).clamp(-1.0, 1.0) if pieces else None
 
 
-def _trim(x, sr: int, floor_db: float = -45.0, pre: float = 0.02, tail: float = 0.06):
+def _trim(x, sr: int, floor_db: float = -45.0, pre: float = 0.04, tail: float = 0.14):
     """Keep the utterance, drop the model's padded silence so joins stay clean."""
     import torch  # noqa: PLC0415
 
@@ -205,6 +238,47 @@ def _xfade(acc, nxt, sr: int, xf: float = 0.05):
     return torch.cat([out, nxt[f:]])
 
 
+def _join_chunks(acc, nxt, sr: int, xf: float = 0.05, min_gap: float = 0.16, floor_db: float = -45.0):
+    """Join synthesized chunks while guaranteeing a natural breath gap filled with room tone."""
+    import torch  # noqa: PLC0415
+
+    thr = 10.0 ** (floor_db / 20.0)
+    loud_acc = torch.nonzero(acc.abs() > thr).flatten()
+    tail_q = (acc.numel() - 1 - int(loud_acc[-1].item())) if loud_acc.numel() > 0 else acc.numel()
+    loud_nxt = torch.nonzero(nxt.abs() > thr).flatten()
+    head_q = int(loud_nxt[0].item()) if loud_nxt.numel() > 0 else nxt.numel()
+    eff_gap = (tail_q + head_q) / float(max(1, sr)) - xf
+    if eff_gap >= min_gap:
+        return _xfade(acc, nxt, sr, xf)
+
+    need = min_gap - eff_gap
+    f_n = max(0, int(xf * sr))
+    bed_n = max(1, int(round(need * sr)) + 2 * f_n)
+    w = max(1, int(0.02 * sr))
+    nf = acc.numel() // w
+    rms_target = 0.0
+    if nf > 0:
+        frames = acc[: nf * w].reshape(nf, w)
+        frms = frames.pow(2).mean(dim=1).sqrt()
+        quiet = frms[(frms > 1e-6) & (frms <= 10.0 ** (-40.0 / 20.0))]
+        if quiet.numel() > 0:
+            sorted_q, _ = torch.sort(quiet)
+            q_idx = int(0.15 * (sorted_q.numel() - 1))
+            rms_target = min(float(sorted_q[q_idx].item()), 10.0 ** (-48.0 / 20.0))
+    if rms_target > 0.0:
+        gen = torch.Generator(device=acc.device if hasattr(acc, "device") else "cpu")
+        gen.manual_seed(20261217 + int(acc.numel()))
+        noise = torch.randn(bed_n, generator=gen, dtype=acc.dtype, device=acc.device)
+        if bed_n >= 7:
+            kernel = torch.ones(1, 1, 7, dtype=acc.dtype, device=acc.device) / 7.0
+            noise = torch.nn.functional.conv1d(noise.view(1, 1, -1), kernel, padding=3).view(-1)[:bed_n]
+        n_rms = float(noise.pow(2).mean().sqrt().clamp(min=1e-9).item())
+        bed = noise * (rms_target / n_rms)
+    else:
+        bed = torch.zeros(bed_n, dtype=acc.dtype, device=acc.device)
+    return _xfade(_xfade(acc, bed, sr, xf), nxt, sr, xf)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--text-file", required=True)
@@ -217,11 +291,10 @@ def main() -> int:
     ap.add_argument("--max-chunk-sec", type=float, default=DEFAULT_MAX_CHUNK_SEC)
     ap.add_argument("--xfade", type=float, default=0.05)
     ap.add_argument("--dump-dir", default="")
+    ap.add_argument("--chunks-json", default="")
     args = ap.parse_args()
 
-    import re
-
-    text = re.sub(r"\s+", "", Path(args.text_file).read_text(encoding="utf-8"))
+    text = _clean_script_text(Path(args.text_file).read_text(encoding="utf-8"))
     ref_text = Path(args.ref_text_file).read_text(encoding="utf-8").strip()
     out = Path(args.out)
 
@@ -242,6 +315,7 @@ def main() -> int:
 
     groups = _pieces(text, safe_chunk)
     takes = []
+    part_texts = []
     for i, group in enumerate(groups):
         parts = _synth_safe(
             model,
@@ -260,6 +334,7 @@ def main() -> int:
         for part_text, trimmed_wav, seconds in parts:
             idx = len(takes)
             takes.append(trimmed_wav)
+            part_texts.append(part_text)
             if args.dump_dir:
                 dump = Path(args.dump_dir)
                 dump.mkdir(parents=True, exist_ok=True)
@@ -273,12 +348,37 @@ def main() -> int:
         ref_db = 20.0 * float(torch.log10(torch.tensor(sorted(rms)[len(rms) // 2]).clamp(min=1e-9)))
         takes = [_level(t, ref_db) for t in takes]
     acc = takes[0]
-    for nxt in takes[1:]:
-        acc = _xfade(acc, nxt, sr, float(args.xfade))
+    thr = 10.0 ** (-45.0 / 20.0)
+    xf_val = float(args.xfade)
+    chunk_boundaries = []
+    for k in range(1, len(takes)):
+        nxt = takes[k]
+        loud_prev = torch.nonzero(acc.abs() > thr).flatten()
+        prev_loud_end = (int(loud_prev[-1].item()) + 1) if loud_prev.numel() > 0 else acc.numel()
+        acc = _join_chunks(acc, nxt, sr, xf_val)
+        loud_nxt = torch.nonzero(nxt.abs() > thr).flatten()
+        next_loud_start = int(loud_nxt[0].item()) if loud_nxt.numel() > 0 else 0
+        next_start_in_acc = (acc.numel() - nxt.numel()) + next_loud_start
+        chunk_boundaries.append({
+            "index": k - 1,
+            "text": part_texts[k - 1],
+            "endSec": round(((prev_loud_end + next_start_in_acc) / 2.0) / sr, 4),
+            "speechEndSec": round(prev_loud_end / sr, 4),
+            "nextStartSec": round(next_start_in_acc / sr, 4),
+        })
+    chunk_boundaries.append({
+        "index": len(takes) - 1,
+        "text": part_texts[-1],
+        "endSec": round(acc.numel() / sr, 4),
+    })
 
     wav = acc.clamp(-1.0, 1.0)
     out.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(out), wav.numpy(), sr)
+    if args.chunks_json:
+        cj = Path(args.chunks_json)
+        cj.parent.mkdir(parents=True, exist_ok=True)
+        cj.write_text(json.dumps({"sampleRate": sr, "chunks": chunk_boundaries}, ensure_ascii=False, indent=2), "utf8")
     print(json.dumps({"ok": True, "out": str(out), "seconds": round(wav.numel() / sr, 2), "chunks": len(takes)}))
     return 0
 

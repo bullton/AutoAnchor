@@ -312,6 +312,18 @@ export function normalizeScene(item, sentenceCount = Infinity, warnings = null, 
   };
 }
 
+export function sceneCountBounds(sentenceCount) {
+  const count = Number(sentenceCount);
+  if (!Number.isFinite(count) || count <= 28) {
+    return { min: 4, max: 9, target: [5, 8] };
+  }
+  const min = Math.max(4, Math.ceil(count / 8));
+  const max = Math.min(60, Math.max(9, Math.ceil(count / 2)));
+  const tMin = Math.max(min, Math.ceil(count / 4));
+  const tMax = Math.min(max, Math.max(tMin + 2, Math.ceil(count / 2.5)));
+  return { min, max, target: [tMin, tMax] };
+}
+
 export function normalizePlanDetailed(raw, sentenceCount, options = {}) {
   const errors = [];
   const warnings = [];
@@ -323,8 +335,9 @@ export function normalizePlanDetailed(raw, sentenceCount, options = {}) {
     errors.push("方案缺少 scenes 数组");
     return { ok: false, scenes: null, seriesTitle, seriesTagline, bgmMood, errors, warnings };
   }
-  const min = Number(options.min) || 4;
-  const max = Number(options.max) || 9;
+  const bounds = sceneCountBounds(sentenceCount);
+  const min = Number(options.min) || bounds.min;
+  const max = Number(options.max) || bounds.max;
   if (scenes.length < min || scenes.length > max) {
     errors.push(`幕数需在 ${min}-${max} 之间（当前 ${scenes.length} 幕）`);
     return { ok: false, scenes: null, seriesTitle, seriesTagline, errors, warnings };
@@ -505,7 +518,7 @@ export function buildDirectorInput(sentences, options = {}) {
       width: spec.width,
       height: spec.height,
       fps: spec.fps,
-      targetScenes: [5, 8],
+      targetScenes: sceneCountBounds(list.length).target,
       language: "zh-CN",
     },
     stylePack: options.stylePack && typeof options.stylePack === "object"

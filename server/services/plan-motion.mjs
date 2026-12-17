@@ -680,7 +680,8 @@ export async function importPlan(raw, apply = true) {
   const plan = raw?.plan && typeof raw.plan === "object" ? raw.plan : raw;
   const detailed = planLib.normalizePlanDetailed(plan, sentences.length);
   if (!detailed.ok || !detailed.scenes) {
-    const reason = detailed.errors?.[0] || `需要 4-9 幕，sentences 从 1 开始连续覆盖全部 ${sentences.length} 句，且每幕有 title。`;
+    const bounds = planLib.sceneCountBounds(sentences.length);
+    const reason = detailed.errors?.[0] || `需要 ${bounds.min}-${bounds.max} 幕，sentences 从 1 开始连续覆盖全部 ${sentences.length} 句，且每幕有 title。`;
     throw new Error(`方案结构不合格：${reason}`);
   }
   const normalized = detailed.scenes;

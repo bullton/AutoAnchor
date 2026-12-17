@@ -18,6 +18,7 @@ import { resolveSubtitleFont } from "./fonts.mjs";
 import { refineCaptionCuesWithWords, runAsrAlignment } from "./asr.mjs";
 import { resolvePropsStyle } from "./style-packs.mjs";
 import { resolveSafeZone } from "./safe-zones.mjs";
+import { CAPTION_PUNCT, splitCaption, wrapCaption } from "./caption-break.mjs";
 import {
   alignEmphasisCues,
   photoAspectOf,
@@ -585,32 +586,6 @@ function srtTime(sec) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(r).padStart(3, "0")}`;
 }
 
-function wrap(text, max = 15) {
-  if (text.length <= max) return text;
-  const chunks = [];
-  let current = "";
-  for (const ch of text) {
-    if (!current && chunks.length && /[，,、；;：:。！？!?]/.test(ch)) {
-      chunks[chunks.length - 1] += ch;
-      continue;
-    }
-    if (/[，,、；;：:。！？!?]/.test(ch) && current.length >= max - 4) {
-      current += ch;
-      chunks.push(current);
-      current = "";
-      if (chunks.length === 1) continue;
-    } else {
-      current += ch;
-      if (current.length >= max) {
-        chunks.push(current);
-        current = "";
-      }
-    }
-  }
-  if (current) chunks.push(current);
-  return chunks.join("\\N");
-}
-
 const assLines = [
   "[Script Info]",
   "ScriptType: v4.00+",
@@ -629,79 +604,8 @@ const assLines = [
 
 const srtBlocks = [];
 
-const PUNCT = /[，,、；;：:。！？!?]/;
-
-function captionClauses(text) {
-  const clean = text.replace(/[。；;]+$/g, "").replace(/\s+/g, "");
-  return (clean.match(/[^，,、；;：:。！？!?]*[，,、；;：:。！？!?]?/g) || [])
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function splitCaption(text) {
-  const soft = 14;
-  const hard = 16;
-  const chunks = [];
-  let current = "";
-  for (let clause of captionClauses(text)) {
-    while (clause.length > hard) {
-      if (current) {
-        chunks.push(current);
-        current = "";
-      }
-      const parts = Math.ceil(clause.length / soft);
-      const target = Math.ceil(clause.length / parts);
-      let cut = target;
-      for (let k = target; k <= Math.min(clause.length - 2, target + 4); k += 1) {
-        if (PUNCT.test(clause[k - 1])) {
-          cut = k;
-          break;
-        }
-      }
-      chunks.push(clause.slice(0, cut));
-      clause = clause.slice(cut);
-    }
-    if (!current) current = clause;
-    else if (current.length + clause.length <= soft) current += clause;
-    else {
-      chunks.push(current);
-      current = clause;
-    }
-  }
-  if (current) chunks.push(current);
-  if (chunks.length > 1 && chunks[chunks.length - 1].length < 5) {
-    const last = chunks.pop();
-    const prev = chunks.pop();
-    const merged = prev + last;
-    if (merged.length <= hard) {
-      const mid = Math.ceil(merged.length / 2);
-      let cut = mid;
-      for (let k = mid; k <= Math.min(merged.length - 2, mid + 3); k += 1) {
-        if (PUNCT.test(merged[k - 1])) {
-          cut = k;
-          break;
-        }
-      }
-      chunks.push(merged.slice(0, cut), merged.slice(cut));
-    } else {
-      chunks.push(prev, last);
-    }
-  }
-  for (let i = 0; i < chunks.length; i += 1) {
-    if (i > 0 && /^[”’」』）]/.test(chunks[i])) {
-      chunks[i - 1] += chunks[i][0];
-      chunks[i] = chunks[i].slice(1);
-    }
-    if (i < chunks.length - 1 && /[“‘「『（]$/.test(chunks[i])) {
-      chunks[i + 1] = chunks[i].slice(-1) + chunks[i + 1];
-      chunks[i] = chunks[i].slice(0, -1);
-    }
-  }
-  return chunks.filter(Boolean);
-}
-
 function cueWeight(text) {
-  return [...text].reduce((w, ch) => w + (PUNCT.test(ch) ? 2.2 : 1), 0);
+  return [...text].reduce((w, ch) => w + (CAPTION_PUNCT.test(ch) ? 2.2 : 1), 0);
 }
 
 function captionsFor(item) {
@@ -733,7 +637,7 @@ for (let i = 1; i < captionCues.length; i += 1) {
 }
 
 captionCues.forEach((cue, i) => {
-  const text = wrap(cue.text, 16);
+  const text = wrapCaption(cue.text, 16);
   const posTag = subtitle.pos ? `{\\an${subtitle.alignment}\\pos(${subtitle.pos.x},${subtitle.pos.y})}` : "";
   assLines.push(
     `Dialogue: 0,${assTime(cue.start)},${assTime(cue.end)},Default,,0,0,0,,${posTag}${text}`,

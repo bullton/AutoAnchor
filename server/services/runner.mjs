@@ -1438,7 +1438,8 @@ export function startAgentJob(spec = {}) {
     const sentences = splitScriptSentences(text);
     const detailed = planLib.normalizePlanDetailed(planBody, sentences.length);
     if (!detailed.ok || !detailed.scenes) {
-      const reason = detailed.errors?.[0] || `需要 4-9 幕，sentences 从 1 开始连续覆盖全部 ${sentences.length} 句，且每幕有 title。`;
+      const bounds = planLib.sceneCountBounds(sentences.length);
+      const reason = detailed.errors?.[0] || `需要 ${bounds.min}-${bounds.max} 幕，sentences 从 1 开始连续覆盖全部 ${sentences.length} 句，且每幕有 title。`;
       throw new Error(`外部导演方案不合格：${reason}`);
     }
     externalPlan = {

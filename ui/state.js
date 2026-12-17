@@ -288,8 +288,8 @@ export const PROVIDERS = {
       ];
       if (single) {
         fields.push(
-          { t: "range", k: "chunkChars", label: "切块字数", v: Math.min(130, Math.max(60, Number(c.chunkChars) || 100)), min: 60, max: 130, step: 10, fmt: (v) => Math.round(v) + " 字" },
-          { t: "range", k: "pagePauseSeconds", label: "翻页停顿", v: c.pagePauseSeconds ?? 0.45, min: 0, max: 1.2, step: 0.05, fmt: (v) => v.toFixed(2) + " 秒" },
+          { t: "range", k: "chunkChars", label: "切块字数", v: Math.min(130, Math.max(60, Number(c.chunkChars) || 90)), min: 60, max: 130, step: 10, fmt: (v) => Math.round(v) + " 字" },
+          { t: "range", k: "pagePauseSeconds", label: "翻页停顿", v: c.pagePauseSeconds ?? 0.38, min: 0, max: 1.2, step: 0.05, fmt: (v) => v.toFixed(2) + " 秒" },
         );
       } else {
         fields.push(

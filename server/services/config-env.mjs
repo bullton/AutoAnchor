@@ -104,7 +104,7 @@ export function clampVoicestudioConfig(vs) {
   if (!vs || typeof vs !== "object") return vs;
   const out = { ...vs };
   const raw = Number(out.chunkChars);
-  out.chunkChars = Number.isFinite(raw) && raw > 0 ? Math.min(130, Math.max(50, Math.round(raw))) : 100;
+  out.chunkChars = Number.isFinite(raw) && raw > 0 ? Math.min(130, Math.max(50, Math.round(raw))) : 90;
   return out;
 }
 

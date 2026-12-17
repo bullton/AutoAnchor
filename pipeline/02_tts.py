@@ -341,7 +341,7 @@ def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | Non
     nf = src.size // w20
     if nf <= 0:
         return np.zeros(n, dtype=np.float32)
-    max_noise_rms = 10 ** (-36.0 / 20.0)
+    max_noise_rms = 10 ** (-42.0 / 20.0)
     frames20 = src[: nf * w20].reshape(nf, w20)
     rms20 = np.sqrt((frames20 ** 2).mean(axis=1))
     nz = rms20[(rms20 > 1e-6) & (rms20 <= max_noise_rms)]
@@ -366,6 +366,7 @@ def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | Non
             if lnz.size > 0:
                 target_rms = float(np.min(lnz))
         target_rms = min(max(target_rms, p5 * 0.65), max(p20 * 1.35, p5))
+    target_rms = min(target_rms, 10 ** (-44.0 / 20.0))
 
     grain_len = max(32, min(int(0.08 * sr), max(32, src.size // 4)))
     if grain_len % 2 == 1:
@@ -373,7 +374,7 @@ def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | Non
     grain_len = max(32, grain_len)
     hop = max(16, grain_len // 2)
 
-    ceiling = min(max_noise_rms, max(p20 * 1.4, 10 ** (-40.0 / 20.0)))
+    ceiling = min(max_noise_rms, max(p12 * 1.25, p5 * 1.6))
     pool = []
     quiet_fallback = []
     for pos in range(0, max(1, src.size - grain_len + 1), hop):
@@ -383,13 +384,16 @@ def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | Non
         grms = float(np.sqrt((g ** 2).mean()))
         if grms <= 1e-6 or grms > max_noise_rms:
             continue
-        quiet_fallback.append((grms, g))
-        if grms <= ceiling:
+        gpeak = float(np.max(np.abs(g)))
+        gdiff = float(np.sqrt((np.diff(g) ** 2).mean())) if g.size > 1 else 0.0
+        is_clean = (gpeak / max(grms, 1e-9) <= 4.5) and (gdiff / max(grms, 1e-9) <= 1.35)
+        quiet_fallback.append((0 if is_clean else 1, grms, g))
+        if grms <= ceiling and is_clean:
             pool.append((grms, g))
 
     if len(pool) < 3 and quiet_fallback:
-        quiet_fallback.sort(key=lambda pair: pair[0])
-        pool = quiet_fallback[: min(6, len(quiet_fallback))]
+        quiet_fallback.sort(key=lambda item: (item[0], item[1]))
+        pool = [(grms, g) for _, grms, g in quiet_fallback[: min(6, len(quiet_fallback))]]
     if not pool:
         return np.zeros(n, dtype=np.float32)
 
@@ -403,7 +407,7 @@ def _synthesize_room_tone_bed(seg, sr: int, n_samples: int, local_idx: int | Non
     while pos < n:
         grms, raw_g = pool[int(rng.integers(0, count))]
         g = raw_g[::-1].copy() if (step % 2 == 1 or float(rng.random()) < 0.5) else raw_g.copy()
-        gain = min(4.0, target_rms / max(grms, 1e-7))
+        gain = min(2.0, target_rms / max(grms, 1e-7))
         g = g * gain * win
         out[pos: pos + grain_len] += g
         wsum[pos: pos + grain_len] += win
@@ -843,7 +847,11 @@ def _apply_effect_preset(path: Path, preset: str, backend_dir: str, leveler_amou
             sys.path.insert(0, backend_dir)
         from services import audio_dsp  # type: ignore[import-not-found]
 
-        chain = audio_dsp.get_effect_chain(preset)
+        chain = [dict(step) for step in audio_dsp.get_effect_chain(preset)]
+        if preset == "broadcast":
+            for step in chain:
+                if step.get("type") == "eq" and "high_gain_db" in step:
+                    step["high_gain_db"] = min(float(step.get("high_gain_db") or 0.0), 0.0)
         if leveler_amount is not None:
             amount = float(leveler_amount)
             chain = [
@@ -869,6 +877,25 @@ def _apply_effect_preset(path: Path, preset: str, backend_dir: str, leveler_amou
     except Exception as exc:  # noqa: BLE001 - DSP is an enhancement, never fatal
         print(f"  效果链（{preset}）跳过：{exc}")
         return False
+
+
+def _polish_voice_track(voice_path: Path, sr: int, out_dir: Path, gain_db: float = 0.0, polish: bool = True) -> None:
+    """Apply gentle sub-rumble highpass + sibilance/vocoder-fizz softening + optional gain/limiter."""
+    filters = []
+    if polish:
+        filters.append("highpass=f=75,equalizer=f=7600:t=q:w=1.4:g=-2.5,lowpass=f=10800")
+    if abs(float(gain_db or 0.0)) > 1e-4:
+        filters.append(f"volume={float(gain_db):.2f}dB,alimiter=limit=0.891:attack=5:release=60:level=0")
+    if not filters:
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
+    boosted = out_dir / "voice.mastered.wav"
+    run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(voice_path),
+        "-af", ",".join(filters),
+        "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(boosted),
+    ])
+    boosted.replace(voice_path)
 
 
 def _synth_chunks_steady(texts, outs, cfg, out_dir, synth_chunk, tag="vs"):
@@ -1302,21 +1329,45 @@ def _vs_transcribe(base: str, path: Path, model: str = "whisperx", language: str
         return _json.loads(resp.read())
 
 
+def _align_clean(text: str) -> str:
+    norm = normalize_tts_text(str(text or ""))
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", norm).lower()
+
+
+def _merge_asr_numeric_words(words):
+    merged = []
+    for w in words or []:
+        tok = str(w.get("word") or "")
+        start = float(w.get("start") or 0.0)
+        end = float(w.get("end") or start)
+        if merged:
+            prev_w = merged[-1]["word"]
+            prev_end = merged[-1]["end"]
+            if (
+                start - prev_end <= 0.45
+                and re.search(r"[0-9]\.?$", prev_w.strip())
+                and re.match(r"^\s*[.%％年0-9]", tok)
+            ):
+                merged[-1]["word"] = prev_w.rstrip() + tok.lstrip()
+                merged[-1]["end"] = max(prev_end, end)
+                continue
+        merged.append({"word": tok, "start": start, "end": max(start, end)})
+    return merged
+
+
 def _sentence_bounds(sentences, words, duration: float):
     """Map each sentence end onto the ASR word timeline."""
     import difflib
 
-    def clean(text: str) -> str:
-        return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
-
+    merged_words = _merge_asr_numeric_words(words)
     flat = []
-    for w in words:
+    for w in merged_words:
         start = float(w.get("start") or 0.0)
         end = float(w.get("end") or start)
-        for ch in clean(str(w.get("word") or "")):
+        for ch in _align_clean(str(w.get("word") or "")):
             flat.append((ch, start, end))
     asr = "".join(c for c, _, _ in flat)
-    expected = "".join(clean(s) for s in sentences)
+    expected = "".join(_align_clean(s) for s in sentences)
     if not flat or not expected:
         step = duration / max(1, len(sentences))
         return [step * (i + 1) for i in range(len(sentences))]
@@ -1329,20 +1380,44 @@ def _sentence_bounds(sentences, words, duration: float):
 
     bounds, pos, last = [], 0, 0.0
     for s in sentences:
-        pos += len(clean(s))
+        pos += len(_align_clean(s))
         idx = exp2asr.get(pos - 1)
         if idx is None:
-            cand = [v for k, v in exp2asr.items() if k < pos]
-            idx = max(cand) if cand else len(flat) - 1
-        t = flat[min(idx, len(flat) - 1)][2]
-        t = max(t, last + 0.4)
+            prev_k = max((k for k in exp2asr if k < pos), default=None)
+            next_k = min((k for k in exp2asr if k >= pos), default=None)
+            if prev_k is not None and next_k is not None and exp2asr[next_k] == exp2asr[prev_k] + 1:
+                prev_end = flat[exp2asr[prev_k]][2]
+                next_start = flat[exp2asr[next_k]][1]
+                missing_tail = max(1, (pos - 1) - prev_k)
+                if next_start > prev_end + 0.10:
+                    t = min(
+                        next_start - 0.04,
+                        prev_end + min(0.28 * missing_tail, (next_start - prev_end) * 0.72),
+                    )
+                    t = max(prev_end, min(next_start, t))
+                else:
+                    t = prev_end
+            else:
+                if prev_k is not None and next_k is not None and exp2asr[next_k] > exp2asr[prev_k]:
+                    span_e = max(1, next_k - prev_k)
+                    span_a = exp2asr[next_k] - exp2asr[prev_k]
+                    idx = exp2asr[prev_k] + round((pos - 1 - prev_k) * span_a / span_e)
+                    idx = max(exp2asr[prev_k], min(exp2asr[next_k] - 1, idx))
+                elif prev_k is not None:
+                    idx = min(len(flat) - 1, exp2asr[prev_k] + (pos - 1 - prev_k))
+                else:
+                    idx = 0
+                t = flat[min(idx, len(flat) - 1)][2]
+        else:
+            t = flat[min(idx, len(flat) - 1)][2]
+        t = max(t, last + 0.25)
         t = min(t, duration)
         bounds.append(t)
         last = t
     return bounds
 
 
-VS_DEFAULT_CHUNK_CHARS = 100
+VS_DEFAULT_CHUNK_CHARS = 90
 VS_MAX_CHUNK_CHARS = 130
 VS_MAX_CHUNK_SEC = 29.0
 
@@ -1361,16 +1436,14 @@ def _check_tail_coverage(texts, words, bounds, duration: float):
     """Detect truncated TTS synthesis when the final sentence is missing or cut short."""
     import difflib
 
-    def clean(text: str) -> str:
-        return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", str(text or ""))
-
     if not texts or not words:
         return True, "", 1.0
-    exp_tail = clean(texts[-1])
+    exp_tail = _align_clean(texts[-1])
     if len(exp_tail) < 3:
         return True, "", 1.0
 
-    asr_all = "".join(clean(w.get("word") or "") for w in words)
+    merged_words = _merge_asr_numeric_words(words)
+    asr_all = "".join(_align_clean(w.get("word") or "") for w in merged_words)
     if not asr_all:
         return False, "ASR 未识别出任何有效文字", 0.0
 
@@ -1383,7 +1456,7 @@ def _check_tail_coverage(texts, words, bounds, duration: float):
     last_start = bounds[-2] if len(bounds) >= 2 else 0.0
     last_dur = max(0.0, duration - last_start)
     min_last_dur = max(0.55, len(exp_tail) * 0.11)
-    exp_total = len("".join(clean(t) for t in texts)) or 1
+    exp_total = len("".join(_align_clean(t) for t in texts)) or 1
     total_ratio = len(asr_all) / exp_total
 
     if tail_ratio < 0.34 and (last_dur < min_last_dur or total_ratio < 0.80):
@@ -1419,6 +1492,7 @@ def _engine_take(text: str, cfg, out_dir: Path, raw: Path, chunk_chars_override=
         "--chunk-chars", str(safe_chunk),
         "--max-chunk-sec", str(VS_MAX_CHUNK_SEC),
         "--xfade", str(float(cfg.get("xfadeSeconds") or 0.05)),
+        "--chunks-json", str(raw.with_suffix(".chunks.json")),
     ]
     seed_val = seed_override if seed_override is not None else cfg.get("seed")
     if seed_val not in (None, ""):
@@ -1467,26 +1541,43 @@ def _insert_page_pauses(seg, sr, bounds, lead, silences, target):
     seg = np.asarray(seg, dtype=np.float32).reshape(-1)
     rel = [(max(0.0, s0 - lead), s1 - lead) for s0, s1 in silences]
     inserts, cuts = [], []
+    used_idx = set()
     shift = 0.0
     for b in bounds[:-1]:
         t = b - lead + shift
-        host = None
-        for s0, s1 in rel:
+        host_idx = None
+        best_dist = float("inf")
+        for idx, (s0, s1) in enumerate(rel):
+            if idx in used_idx:
+                continue
             a, z = s0 + shift, s1 + shift
             if a - 0.10 <= t <= z + 0.10:
-                host = (a, z)
-                break
-        if host is None:
-            # the model ran this sentence into the next one: put the breath at
-            # the nearest real pause we can find nearby
-            cand = [(s0 + shift, s1 + shift) for s0, s1 in rel]
-            if cand:
-                near = min(cand, key=lambda az: min(abs(az[0] - t), abs(az[1] - t)))
-                if min(abs(near[0] - t), abs(near[1] - t)) <= 0.60:
-                    host = near
-        if host is None:
+                mid = (a + z) / 2.0
+                dist = abs(mid - t)
+                if dist < best_dist:
+                    best_dist = dist
+                    host_idx = idx
+        if host_idx is None:
+            # Prefer a pause right at or just after the ASR cut within a tight window,
+            # avoiding stretching comma pauses far inside a sentence.
+            best_key = None
+            for idx, (s0, s1) in enumerate(rel):
+                if idx in used_idx:
+                    continue
+                a, z = s0 + shift, s1 + shift
+                if 0.0 <= a - t <= 0.25 or 0.0 <= t - z <= 0.18:
+                    sil_len = z - a
+                    tier = 0 if sil_len >= 0.07 else 1
+                    dist = 0.0 if a <= t <= z else ((a - t) if a > t else (t - z) + 0.08)
+                    key = (tier, dist)
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        host_idx = idx
+        if host_idx is None:
             cuts.append(t)
             continue
+        used_idx.add(host_idx)
+        host = (rel[host_idx][0] + shift, rel[host_idx][1] + shift)
         existing = host[1] - host[0]
         extra = target - existing
         cut_orig = _quietest_cut_time(seg, sr, host[0] - shift, host[1] - shift)
@@ -1529,26 +1620,247 @@ def _insert_page_pauses(seg, sr, bounds, lead, silences, target):
     return acc.astype(np.float32), cuts, shift
 
 
-def _steady_bounds(bounds, texts, duration: float, silences) -> list:
-    """Keep ASR cuts, but move any implausible one onto the nearest real pause."""
-    total = sum(len(t) for t in texts) or 1
+def _tighten_unpunctuated_pauses(
+    seg,
+    sr: int,
+    texts,
+    words,
+    bounds_rel,
+    lead: float,
+    min_pause: float = 0.22,
+    target_pause: float = 0.05,
+    floor_db: float = -40.0,
+):
+    """Shorten unnatural >=0.22s pauses inside unpunctuated word spans down to ~0.05s."""
+    import difflib
+    import numpy as np
+
+    seg = np.asarray(seg, dtype=np.float32).reshape(-1)
+    if seg.size == 0 or not texts or not words:
+        return seg, list(bounds_rel), 0, 0.0
+
+    exp_chars = []
+    punct_after = []
+    for t in texts:
+        norm_t = normalize_tts_text(str(t or ""))
+        for ch in norm_t:
+            if re.match(r"[\u4e00-\u9fffA-Za-z0-9]", ch):
+                exp_chars.append(ch.lower())
+                punct_after.append(False)
+            elif ch in "，,、；;：:。！？!?—…·\n":
+                if punct_after:
+                    punct_after[-1] = True
+        if punct_after:
+            punct_after[-1] = True
+
+    merged_words = _merge_asr_numeric_words(words)
+    asr_flat = []
+    for w in merged_words:
+        start = max(0.0, float(w.get("start") or 0.0) - lead)
+        end = max(start, float(w.get("end") or start) - lead)
+        for ch in _align_clean(str(w.get("word") or "")):
+            asr_flat.append((ch, start, end))
+    if not exp_chars or not asr_flat:
+        return seg, list(bounds_rel), 0, 0.0
+
+    sm = difflib.SequenceMatcher(None, "".join(exp_chars), "".join(c for c, _, _ in asr_flat), autojunk=False)
+    asr2exp = {}
+    for a, b, size in sm.get_matching_blocks():
+        for k in range(size):
+            asr2exp[b + k] = a + k
+
+    raw_sil = _speech_silences(seg, sr, floor_db=floor_db, min_len=0.04)
+    sil = []
+    thr_bridge = 10.0 ** (-32.0 / 20.0)
+    for a, b in raw_sil:
+        if sil and a - sil[-1][1] < 0.06:
+            i0 = max(0, int(sil[-1][1] * sr))
+            i1 = min(seg.size, int(a * sr))
+            if i1 <= i0 or float(np.sqrt((seg[i0:i1] ** 2).mean())) < thr_bridge:
+                sil[-1] = (sil[-1][0], b)
+                continue
+        sil.append((a, b))
+
+    dur_total = seg.size / float(sr)
+    cuts = []
+    for s0, s1 in sil:
+        if s1 - s0 < min_pause:
+            continue
+        mid = (s0 + s1) / 2.0
+        if s0 < 0.08 or s1 > dur_total - 0.08:
+            continue
+        if any(abs(mid - b) <= 0.30 for b in bounds_rel):
+            continue
+
+        prev_i = None
+        for i, (_, _, w_end) in enumerate(asr_flat):
+            if w_end <= mid + 0.08:
+                prev_i = i
+            else:
+                break
+        if prev_i is None:
+            continue
+        next_i = None
+        for i in range(prev_i + 1, len(asr_flat)):
+            if asr_flat[i][1] >= mid - 0.08:
+                next_i = i
+                break
+        if next_i is None or prev_i not in asr2exp or next_i not in asr2exp:
+            continue
+        exp_prev = asr2exp[prev_i]
+        exp_next = asr2exp[next_i]
+        if not (0 < exp_next - exp_prev <= 3):
+            continue
+        if any(punct_after[k] for k in range(max(0, exp_prev - 1), min(len(punct_after), exp_next))):
+            continue
+        cuts.append((s0, s1))
+
+    if not cuts:
+        return seg, list(bounds_rel), 0, 0.0
+
+    target_n = max(16, int(round(target_pause * sr)))
+    keep_l = target_n // 2
+    keep_r = target_n - keep_l
+    applied = []
+    acc = None
+    prev_end = 0
+    for s0, s1 in cuts:
+        s0_i = max(prev_end, int(round(s0 * sr)))
+        s1_i = min(seg.size, int(round(s1 * sr)))
+        remove_n = (s1_i - s0_i) - target_n
+        xf = min(int(0.020 * sr), keep_l, keep_r, remove_n // 2)
+        if xf < 4 or remove_n <= xf:
+            continue
+        half_l = xf // 2
+        half_r = xf - half_l
+        i_a = s0_i + keep_l + half_l
+        i_b = s1_i - keep_r - half_r
+        if i_a <= prev_end + xf or i_b <= i_a or i_b >= seg.size - xf:
+            continue
+        head = seg[prev_end:i_a]
+        acc = head if acc is None else _equal_power_join(acc, head, applied[-1][2])
+        applied.append(((s0 + s1) / 2.0, remove_n / float(sr), xf))
+        prev_end = i_b
+
+    if not applied:
+        return seg, list(bounds_rel), 0, 0.0
+
+    tail = seg[prev_end:]
+    acc = _equal_power_join(acc, tail, applied[-1][2])
+    removed_total = sum(r for _, r, _ in applied)
+    new_bounds = []
+    prev_b = 0.0
+    max_dur = acc.size / float(sr)
+    for b in bounds_rel:
+        shift = sum(r for mid_t, r, _ in applied if b > mid_t)
+        nb = max(prev_b + 0.15 if prev_b > 0 else 0.0, min(max_dur, b - shift))
+        new_bounds.append(nb)
+        prev_b = nb
+    return acc.astype(np.float32), new_bounds, len(applied), removed_total
+
+
+def _anchor_chunk_bounds(bounds, texts, chunks_file: Path):
+    """Lock sentence boundaries that coincide with exact TTS chunk joins onto chunk endSec."""
+    anchored = list(bounds)
+    locked = set()
+    if not chunks_file or not Path(chunks_file).is_file():
+        return anchored, locked
+    try:
+        payload = json.loads(Path(chunks_file).read_text("utf-8"))
+    except Exception:
+        return anchored, locked
+    chunks = payload.get("chunks") if isinstance(payload, dict) else None
+    if not isinstance(chunks, list) or len(chunks) < 2:
+        return anchored, locked
+
+    sent_cum = []
+    acc = 0
+    for t in texts:
+        acc += len(_align_clean(t))
+        sent_cum.append(acc)
+
+    chunk_cum = []
+    c_acc = 0
+    for ch in chunks:
+        c_acc += len(_align_clean(ch.get("text") or ""))
+        chunk_cum.append(c_acc)
+
+    by_cum = {}
+    for idx, total in enumerate(sent_cum[:-1]):
+        if total > 0:
+            by_cum[total] = idx
+
+    for k, total in enumerate(chunk_cum[:-1]):
+        sent_i = by_cum.get(total)
+        if sent_i is None or sent_i >= len(anchored) - 1:
+            continue
+        end_sec = chunks[k].get("endSec")
+        if isinstance(end_sec, (int, float)) and end_sec > 0:
+            anchored[sent_i] = float(end_sec)
+            locked.add(sent_i)
+    return anchored, locked
+
+
+def _steady_bounds(bounds, texts, duration: float, silences, locked_indices=None) -> list:
+    """Snap ASR sentence cuts onto nearby real pauses without global linear drift."""
+    units = [max(1.0, spoken_units(t)) for t in texts]
+    total_u = sum(units) or 1.0
     mids = [round((a + b) / 2, 3) for a, b in silences] or [0.0]
-    cum, fixed, prev = 0, [], 0.0
-    for i, text in enumerate(texts):
-        cum += len(text)
-        expected = duration * cum / total
-        want = duration * (cum - len(text)) / total
+    locked = set(locked_indices or ())
+    fixed, prev = [], 0.0
+    for i, _text in enumerate(texts):
+        page_want = max(0.35, duration * units[i] / total_u)
         got = bounds[i] if i < len(bounds) else duration
-        page = got - prev
-        page_want = max(0.35, expected - want)
-        if abs(page - page_want) > 0.45 * page_want + 0.22:
-            near = min(mids, key=lambda t: abs(t - expected))
-            if abs(near - expected) < 1.6 and near > prev + 0.2:
-                got = near
-        # A flip reads best inside a real pause: prefer the nearest one.
-        near = min(mids, key=lambda t: abs(t - expected))
-        if abs(near - got) <= 0.60:
-            got = near
+        if i in locked:
+            got = max(got, prev + 0.25)
+            fixed.append(min(got, duration))
+            prev = fixed[-1]
+            continue
+        span = got - prev
+        blatant = (
+            got <= prev + 0.15
+            or span > max(3.5, 2.8 * page_want + 1.8)
+            or span < min(0.35, 0.22 * page_want)
+        )
+        if blatant:
+            exp_end = min(duration, prev + page_want)
+            cands = [m for m in mids if m > prev + 0.25 and abs(m - exp_end) <= 1.2]
+            if cands:
+                got = min(cands, key=lambda m: abs(m - exp_end))
+            else:
+                got = exp_end
+        else:
+            inside = [
+                (a, b) for a, b in silences
+                if (a + b) / 2.0 > prev + 0.25 and a - 0.08 <= got <= b + 0.08
+            ]
+            forward_real = [
+                (a, b) for a, b in silences
+                if (a + b) / 2.0 > prev + 0.25 and (b - a) >= 0.12 and 0.0 <= a - got <= 0.30
+            ]
+            if inside:
+                best_in = min(
+                    inside,
+                    key=lambda ab: (0 if (ab[1] - ab[0]) >= 0.12 else 1, abs((ab[0] + ab[1]) / 2.0 - got)),
+                )
+                if (best_in[1] - best_in[0]) < 0.10 and forward_real:
+                    best_fwd = min(forward_real, key=lambda ab: ab[0] - got)
+                    got = (best_fwd[0] + best_fwd[1]) / 2.0
+                else:
+                    got = (best_in[0] + best_in[1]) / 2.0
+            else:
+                nearby = []
+                for a, b in silences:
+                    mid = (a + b) / 2.0
+                    if mid <= prev + 0.25:
+                        continue
+                    tier = 0 if (b - a) >= 0.12 else 1
+                    if 0.0 <= a - got <= 0.30:
+                        nearby.append((tier, a - got, mid))
+                    elif 0.0 <= got - b <= 0.14:
+                        nearby.append((tier, (got - b) + 0.08, mid))
+                if nearby:
+                    got = min(nearby, key=lambda item: (item[0], item[1]))[2]
         got = max(got, prev + 0.25)
         fixed.append(min(got, duration))
         prev = fixed[-1]
@@ -1610,8 +1922,10 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
         data = data.mean(axis=1)
     duration = len(data) / sr
     bounds = _sentence_bounds(texts, words, duration)
+    chunks_file = raw.with_suffix(".chunks.json")
+    bounds, locked_bounds = _anchor_chunk_bounds(bounds, texts, chunks_file)
     silences = _speech_silences(data, sr)
-    bounds = _steady_bounds(bounds, texts, duration, silences)
+    bounds = _steady_bounds(bounds, texts, duration, silences, locked_indices=locked_bounds)
 
     tail_ok, tail_reason, _ = _check_tail_coverage(texts, words, bounds, duration)
     if not tail_ok:
@@ -1633,8 +1947,9 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
                 data = data.mean(axis=1)
             duration = len(data) / sr
             bounds = _sentence_bounds(texts, words, duration)
+            bounds, locked_bounds = _anchor_chunk_bounds(bounds, texts, chunks_file)
             silences = _speech_silences(data, sr)
-            bounds = _steady_bounds(bounds, texts, duration, silences)
+            bounds = _steady_bounds(bounds, texts, duration, silences, locked_indices=locked_bounds)
             tail_ok, tail_reason, _ = _check_tail_coverage(texts, words, bounds, duration)
         if not tail_ok:
             raise RuntimeError(f"配音尾句截断：{tail_reason}；请调小切块字数后重试")
@@ -1645,12 +1960,19 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
     lead = max(0.05, float(words[0].get("start") or 0.0) - 0.12)
     tail_end = min(duration, max(bounds[-1] + 0.45, speech_end + 0.25))
     seg = data[int(lead * sr): int(tail_end * sr)]
+    bounds_rel = [max(0.0, b - lead) for b in bounds]
+    if cfg.get("tightenMidPauses") is not False and len(bounds_rel) >= 1:
+        seg, bounds_rel, trimmed_cnt, trimmed_sec = _tighten_unpunctuated_pauses(
+            seg, sr, texts, words, bounds_rel, lead
+        )
+        if trimmed_cnt > 0:
+            print(f"  收紧无标点句中误停顿 {trimmed_cnt} 处（压缩 {trimmed_sec:.2f}s）")
     page_pause = cfg.get("pagePauseSeconds")
-    page_pause = 0.45 if page_pause is None else float(page_pause)
-    cuts = [b - lead for b in bounds[:-1]]
-    if page_pause > 0 and len(bounds) > 1:
-        breaths = _speech_silences(data, sr, -42.0, 0.05)
-        seg, cuts, added = _insert_page_pauses(seg, sr, bounds, lead, breaths, page_pause)
+    page_pause = 0.38 if page_pause is None else float(page_pause)
+    cuts = list(bounds_rel[:-1])
+    if page_pause > 0 and len(bounds_rel) > 1:
+        breaths = _speech_silences(seg, sr, -42.0, 0.05)
+        seg, cuts, added = _insert_page_pauses(seg, sr, bounds_rel, 0.0, breaths, page_pause)
         print(f"  page pauses -> {page_pause:.2f}s (added {added:.2f}s)")
     fade = max(1, int(0.025 * sr))
     seg = seg.copy()
@@ -1681,13 +2003,13 @@ def single_pass_narration(slides, cfg, out_dir: Path, voice_path: Path, timeline
     }
     timeline_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), "utf-8")
 
-    gain = float(cfg.get("masterGainDb") or 0.0)
-    if gain:
-        boosted = out_dir / "voice.mastered.wav"
-        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(voice_path),
-             "-af", f"volume={gain:.2f}dB,alimiter=limit=0.891:attack=5:release=60:level=0",
-             "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(boosted)])
-        boosted.replace(voice_path)
+    _polish_voice_track(
+        voice_path,
+        sr,
+        out_dir,
+        gain_db=float(cfg.get("masterGainDb") or 0.0),
+        polish=(cfg.get("voicePolish") is not False),
+    )
 
     for it in items:
         print(f"  {it['id']} {it['start']:6.2f}-{it['end']:6.2f}")

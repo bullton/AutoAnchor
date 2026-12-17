@@ -187,9 +187,12 @@ async function requestPlan(cfg, key, sentences, opts, attempt, prevFeedback = nu
       retryNote = "上一次输出格式不合格，请严格按字段与句子顺序输出完整合法 JSON。";
     }
   }
-  const attemptMaxTokens = prevFeedback?.truncated
-    ? Math.min(16000, Math.max(cfg.maxTokens * 2, 8192))
+  const scaledBaseMaxTokens = sentences.length > 24
+    ? Math.min(16000, Math.max(cfg.maxTokens, Math.min(12000, Math.ceil(sentences.length * 220))))
     : cfg.maxTokens;
+  const attemptMaxTokens = prevFeedback?.truncated
+    ? Math.min(16000, Math.max(scaledBaseMaxTokens * 2, 8192))
+    : scaledBaseMaxTokens;
   const attemptTemp =
     attempt === 1 ? cfg.temperature : Math.max(0.2, Math.round(((cfg.temperature || 0.4) - 0.1) * 100) / 100);
   const body = {
@@ -242,7 +245,18 @@ async function requestPlan(cfg, key, sentences, opts, attempt, prevFeedback = nu
   const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0) || 0;
 
   const content = choice?.message?.content;
-  if (!content) return { ok: false, reason: "empty-response", elapsedMs, usage };
+  if (!content) {
+    if (finishReason === "length") {
+      return {
+        ok: false,
+        truncated: true,
+        reason: `truncated(max_tokens=${attemptMaxTokens}${reasoningTokens ? `, reasoning=${reasoningTokens}` : ""})`,
+        elapsedMs,
+        usage,
+      };
+    }
+    return { ok: false, reason: "empty-response", elapsedMs, usage };
+  }
   const data = extractJsonObject(content);
   if (!data || typeof data !== "object") {
     const truncated = finishReason === "length";

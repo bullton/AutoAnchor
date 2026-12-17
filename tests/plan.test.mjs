@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   FOCALS,
   INPUT_VERSION,
@@ -13,6 +18,7 @@ import {
   normalizePlanDetailed,
   normalizeScene,
   planToScenes,
+  sceneCountBounds,
 } from "../pipeline/plan.mjs";
 import { applyPromptRules } from "../pipeline/prompts.mjs";
 import { PLAN_SYSTEM } from "../pipeline/ai.mjs";
@@ -220,4 +226,83 @@ test("normalizePlanDetailed preserves multiline scene titles and parses top-leve
   assert.match(PLAN_SYSTEM, /seriesTitle/);
   assert.match(PLAN_SYSTEM, /seriesTagline/);
   assert.match(PLAN_SYSTEM, /严禁截断词语/);
+});
+
+test("sceneCountBounds and normalizePlanDetailed scale cleanly for 61-sentence long scripts", () => {
+  assert.deepEqual(sceneCountBounds(4), { min: 4, max: 9, target: [5, 8] });
+  assert.deepEqual(sceneCountBounds(28), { min: 4, max: 9, target: [5, 8] });
+
+  const longBounds = sceneCountBounds(61);
+  assert.equal(longBounds.min, 8);
+  assert.equal(longBounds.max, 31);
+  assert.deepEqual(longBounds.target, [16, 25]);
+
+  const sentences = Array.from({ length: 61 }, (_, i) => `第${i + 1}句分析美元与全球资产配置走势。`);
+  const directorInput = buildDirectorInput(sentences);
+  assert.deepEqual(directorInput.project.targetScenes, longBounds.target);
+
+  const longScenes = [];
+  let cursor = 1;
+  for (let i = 0; i < 18; i += 1) {
+    const count = i < 7 ? 4 : 3; // 7*4 + 11*3 = 28 + 33 = 61
+    const group = Array.from({ length: count }, (_, offset) => cursor + offset);
+    cursor += count;
+    const role = i === 0 ? "hook" : i === 17 ? "closing" : i % 2 === 0 ? "list" : "data";
+    const variant = ROLES[role].variants[i % ROLES[role].variants.length];
+    longScenes.push({
+      sentences: group,
+      role,
+      variant,
+      title: `长脚本第${i + 1}幕核心要点`,
+    });
+  }
+  const detailed = normalizePlanDetailed({ version: PLAN_VERSION, scenes: longScenes }, 61);
+  assert.equal(detailed.ok, true);
+  assert.equal(detailed.scenes.length, 18);
+
+  const tooFew = normalizePlanDetailed(sampleRawPlan(5), 61);
+  assert.equal(tooFew.ok, false);
+  assert.match(tooFew.errors[0], /8-31/);
+});
+
+test("01_storyboard heuristic grouping covers all 61 sentences without collapsing to 1 scene", () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ovs-long-storyboard-"));
+  try {
+    const scriptFile = path.join(tmpDir, "script.txt");
+    const slidesFile = path.join(tmpDir, "slides.json");
+    const lines = Array.from(
+      { length: 61 },
+      (_, i) => `第${i + 1}句，过去十年美元走势与美股估值变化正在影响全球资本流向与资产配置节奏。`,
+    );
+    fs.writeFileSync(scriptFile, lines.join("\n"), "utf8");
+
+    const res = spawnSync(
+      process.execPath,
+      [path.join(rootDir, "pipeline", "01_storyboard.mjs"), "--script", scriptFile, "--out", slidesFile],
+      {
+        cwd: rootDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          OD_RUNTIME_MODE: "agent",
+          OD_OUTPUT_DIR: tmpDir,
+        },
+      },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const slidesData = JSON.parse(fs.readFileSync(slidesFile, "utf8"));
+    const planData = JSON.parse(fs.readFileSync(path.join(tmpDir, "plan.json"), "utf8"));
+    assert.equal(slidesData.slides.length, 61);
+    assert.ok(slidesData.scenes.length >= 15, `expected >= 15 scenes, got ${slidesData.scenes.length}`);
+    assert.equal(planData.scenes.length, slidesData.scenes.length);
+    const covered = slidesData.scenes.flatMap((scene) => scene.lineIds || []);
+    assert.equal(covered.length, 61);
+    assert.deepEqual(
+      covered,
+      Array.from({ length: 61 }, (_, i) => `s${String(i + 1).padStart(2, "0")}`),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
